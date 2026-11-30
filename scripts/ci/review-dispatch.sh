@@ -363,7 +363,43 @@ fixer_receipt_thread() { # fixer_receipt_thread <commit> <body> <trailer thread>
   [ -n "$best" ] && printf '%s\n' "$best"
   return 0
 }
-thread_of() { local t b f; b=$(git -C "$SRC" show -s --format=%B "$1" 2>/dev/null || true); if grep -qx 'Loop: review-dispatch' <<<"$b"; then return 0; fi; t=$(grep -iE '^Thread:' <<<"$b" | tail -1 | sed -E 's/^[Tt]hread:[[:space:]]*//' | tr -d '[:space:]' || true); if grep -qx 'Loop: dev-fixer' <<<"$b"; then f=$(fixer_receipt_thread "$1" "$b" "$t"); [ -z "$f" ] || t=$f; fi; [ -n "$t" ] && printf '%s\n' "$t"; return 0; }
+verification_dir() { # the directory of the trusted SHA-bound records on origin/$MAIN (the caller workflow's "verification-dir:"); 1 = unreadable
+  local vd workflow blob cache=""
+  blob=$(git -C "$SRC" rev-parse -q --verify "origin/$MAIN:.github/workflows/${SHEEPDOG_REVIEW_WORKFLOW:-review.yml}" 2>/dev/null || true)
+  if [ -n "$blob" ] && [ -d "${STATE:-}" ]; then cache="$STATE/verification-dir.$blob"; if [ -s "$cache" ]; then cat "$cache"; return 0; fi; fi   # immutable per workflow blob
+  workflow=$(git -C "$SRC" show "origin/$MAIN:.github/workflows/${SHEEPDOG_REVIEW_WORKFLOW:-review.yml}" 2>/dev/null || true)
+  # Read the YAML scalar as Actions does, including spaces, quoting and escapes. Isolated Python keeps a repository's
+  # yaml.py from shadowing PyYAML (also used by review.yml); an unreadable configuration cannot prove a repair.
+  vd=$(python3 -I -c 'import sys, yaml
+workflow = yaml.safe_load(sys.stdin) or {}
+for job in (workflow.get("jobs") or {}).values():
+    value = ((job or {}).get("with") or {}).get("verification-dir")
+    if value is not None:
+        if not isinstance(value, str):
+            sys.exit(1)
+        print(value)
+        break
+' <<<"$workflow") || return 1
+  vd=${vd:-scripts/ci/commit-verification}; vd=${vd%/}
+  [ -z "$cache" ] || printf '%s\n' "$vd" > "$cache"
+  printf '%s\n' "$vd"
+}
+thread_id_valid() { # the pattern commit-gates.sh accepts
+  grep -qE '^([0-9]{17,20}|(mcp:|import:[A-Za-z]+:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' <<<"$1"
+}
+record_thread() { # record_thread <record body> → its Thread: value, read as commit-gates.sh reads it
+  grep -iE '^Thread:' <<<"$1" | tail -1 | sed -E 's/^[Tt]hread:[[:space:]]*//' | tr -d '[:space:]' || true
+}
+trailer_thread() { # trailer_thread <commit> <body> → the author's thread: the trusted record's valid Thread: correction, else the trailer
+  local t r sha vd body
+  t=$(record_thread "$2")
+  sha=$(git -C "$SRC" rev-parse -q --verify "$1^{commit}" 2>/dev/null || true)
+  if [ -n "$sha" ] && vd=$(verification_dir) && body=$(git -C "$SRC" show "origin/$MAIN:$vd/$sha.txt" 2>/dev/null) && grep -qxF "Commit: $sha" <<<"$body"; then
+    r=$(record_thread "$body"); if thread_id_valid "$r"; then t=$r; fi
+  fi
+  printf '%s\n' "$t"
+}
+thread_of() { local t b f; b=$(git -C "$SRC" show -s --format=%B "$1" 2>/dev/null || true); if grep -qx 'Loop: review-dispatch' <<<"$b"; then return 0; fi; t=$(trailer_thread "$1" "$b"); if grep -qx 'Loop: dev-fixer' <<<"$b"; then f=$(fixer_receipt_thread "$1" "$b" "$t"); [ -z "$f" ] || t=$f; fi; [ -n "$t" ] && printf '%s\n' "$t"; return 0; }
 range_threads() { # distinct Thread: trailers of origin/$MAIN..<sha>
   local c; for c in $(git -C "$SRC" rev-list --no-merges "origin/$MAIN..$1"); do thread_of "$c"; done | { grep -v '^$' || true; } | sort -u   # a merges-only range has no authors: not an error
 }
@@ -1351,33 +1387,29 @@ dev_gate_round() { # dev_gate_round <findings> → 0 when the round failed in th
   ! grep -q '^review-gate: BLOCKED' <<<"$1" && grep -qE '^\[gates .*ERROR' <<<"$1"
 }
 dev_gate_record_pushed() { # dev_gate_record_pushed <findings> → 0 when origin/$MAIN now holds a valid SHA-bound record for EVERY commit
-  # the gates refused for a missing Verify: checklist, and the gates reported nothing else (re-check of 0fdd85b5a #3: any
+  # the gates refused for a missing Verify: checklist or a missing / invalid Thread:, and the gates reported nothing else (re-check of 0fdd85b5a #3: any
   # touch of a commit-verification path counted). The record is read as commit-gates.sh reads it — "Commit: <full sha>"
   # and a bare Verify: line followed by a checked item — at <verification-dir>/<sha>.txt, the directory the caller workflow
   # on $MAIN configures (its "verification-dir:" input; default scripts/ci/commit-verification, review.yml).
-  local f=$1 l short sha body n=0 vd workflow
-  workflow=$(git -C "$SRC" show "origin/$MAIN:.github/workflows/${SHEEPDOG_REVIEW_WORKFLOW:-review.yml}" 2>/dev/null || true)
-  # Read the YAML scalar as Actions does, including spaces, quoting and escapes. Isolated Python keeps a repository's
-  # yaml.py from shadowing PyYAML (also used by review.yml); an unreadable configuration cannot prove a repair.
-  vd=$(python3 -I -c 'import sys, yaml
-workflow = yaml.safe_load(sys.stdin) or {}
-for job in (workflow.get("jobs") or {}).values():
-    value = ((job or {}).get("with") or {}).get("verification-dir")
-    if value is not None:
-        if not isinstance(value, str):
-            sys.exit(1)
-        print(value)
-        break
-' <<<"$workflow") || return 1
-  vd=${vd:-scripts/ci/commit-verification}; vd=${vd%/}
+  local f=$1 l short sha body n=0 vd need t
+  vd=$(verification_dir) || return 1
   while IFS= read -r l; do
     # git rev-parse --short honors core.abbrev (minimum 4); rev-parse below still requires an unambiguous commit.
-    [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Verify:\ \( ]] || return 1   # another error: no record fixes it
+    # what the record must supply: a Verify: checklist, a Thread: address, or both; another error: no record fixes it
+    if [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Verify:\ \( ]]; then need=V
+    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Thread:\ \( ]]; then need=T
+    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Verify:\ Thread:\ \( ]]; then need=VT
+    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ Thread:.*is\ neither ]]; then need=T
+    else return 1; fi
     short=${BASH_REMATCH[1]}
     sha=$(git -C "$SRC" rev-parse -q --verify "$short^{commit}" 2>/dev/null) || return 1
     body=$(git -C "$SRC" show "origin/$MAIN:$vd/$sha.txt" 2>/dev/null) || return 1
     grep -qxF "Commit: $sha" <<<"$body" || return 1
-    awk 'BEGIN{v=0; ok=0} tolower($0) ~ /^verify:[[:space:]]*$/ {v=1; next} v && /^- \[[xX]\] *[^[:space:]]/ {ok=1} v && !/^- \[/ {v=0} END{exit ok?0:1}' <<<"$body" || return 1
+    if [[ "$need" == V* ]]; then
+      awk 'BEGIN{v=0; ok=0} tolower($0) ~ /^verify:[[:space:]]*$/ {v=1; next} v && /^- \[[xX]\] *[^[:space:]]/ {ok=1} v && !/^- \[/ {v=0} END{exit ok?0:1}' <<<"$body" || return 1
+    fi
+    t=$(record_thread "$body")
+    if [[ "$need" == *T ]] || [ -n "$t" ]; then thread_id_valid "$t" || return 1; fi   # the gate refuses any record's invalid Thread:
     n=$((n + 1))
   done < <(grep -E '^\[gates .*ERROR' <<<"$f")
   [ "$n" -gt 0 ]
@@ -3084,7 +3116,7 @@ for ref in $(git -C "$SRC" for-each-ref --format='%(refname:strip=3)' refs/remot
   # main as a `Hotfix:` commit. A side branch's author is told once per head sha; nothing else runs.
   [[ "$ref" == devfix/* ]] && continue   # a fixer's branch: handled by the review-fix landing above
   if [ "$ref" != "$DEV" ]; then
-    sthread=$(git -C "$SRC" show -s --format=%B "$sha" | grep -iE '^Thread:' | tail -1 | sed -E 's/^[Tt]hread:[[:space:]]*//' | tr -d '[:space:]' || true)
+    sthread=$(trailer_thread "$sha" "$(git -C "$SRC" show -s --format=%B "$sha")")
     notify_best_effort "$sha" sidebranch "$sthread" "[review-dispatch] branch $ref (${sha:0:9}) will not be merged: only dev is merged (owner decision, 11-10).
 Move the commits to dev: git fetch origin && git rebase origin/dev && git push origin HEAD:refs/heads/dev
 (Urgent: commit straight to main with a line \"Hotfix: <reason>\" in the message; it is reviewed at once, deployed when it passes, and merged back into dev automatically.)
@@ -3119,7 +3151,7 @@ Push the fix to the same branch: CI and the review run again, and it is merged a
     fi
     continue
   fi
-  thread=$(git -C "$SRC" show -s --format=%B "$sha" | grep -iE '^Thread:' | tail -1 | sed -E 's/^[Tt]hread:[[:space:]]*//' | tr -d '[:space:]' || true)
+  thread=$(trailer_thread "$sha" "$(git -C "$SRC" show -s --format=%B "$sha")")
   url="https://github.com/$REPO/actions/runs/$rid"
   if [ "$ref" = "$DEV" ]; then
     dev_verdict_run "$sha" "$rid" "$concl"

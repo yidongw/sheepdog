@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/lib/no-real-t3.sh"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-eval "$(sed -n '/^dev_gate_record_pushed() {/,/^}/p; /^dev_gate_failed() {/,/^}/p' "$ROOT/scripts/ci/review-dispatch.sh")"
+eval "$(sed -n '/^verification_dir() {/,/^}/p; /^record_thread() {/,/^}/p; /^thread_id_valid() {/,/^}/p; /^trailer_thread() {/,/^}/p; /^fixer_receipt_thread() {/,/^}/p; /^thread_of() /p; /^dev_gate_record_pushed() {/,/^}/p; /^dev_gate_failed() {/,/^}/p' "$ROOT/scripts/ci/review-dispatch.sh")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 MAIN=main DEV=dev
 failures=0
@@ -77,5 +77,37 @@ if [ "$mode" != dirs ]; then
   for abbrev in 4 5 6 7 40; do
     check_case "abbrev-$abbrev" '' scripts/ci/commit-verification "$abbrev"
   done
+fi
+# Thread: repairs (review of 632272ad7 #1 / #2): for each refused commit × record, gates, detector and author routing agree.
+good=11111111-1111-1111-1111-111111111111
+thread_case() { # <name> <commit trailers> <record body after Commit:> <gates accept: 0|3> <routed author>
+  local name=$1 body=$2 rec=$3 want=$4 author=$5 base sha findings rc=0 got directory=scripts/ci/commit-verification trusted
+  SRC=$T/t-$name/repo STATE=$T/t-$name/state trusted=$T/t-$name/trusted
+  mkdir -p "$STATE/sent" "$trusted/$directory"; git init -q -b main "$SRC"
+  g commit -q --allow-empty -m base -m "$trailers" -m "$checked"; base=$(g rev-parse HEAD)
+  g checkout -q -b dev; g commit -q --allow-empty -m published -m "$body"; sha=$(g rev-parse HEAD)
+  findings=$(run_gates | grep '^\[gates .*ERROR' | grep -v 'add to each') || true
+  g checkout -q main; mkdir -p "$SRC/$directory"
+  printf 'Commit: %s\n%s\n' "${rec_sha:-$sha}" "$rec" > "$SRC/$directory/$sha.txt"; cp "$SRC/$directory/$sha.txt" "$trusted/$directory/"
+  g add .; g commit -q -m record -m "$trailers" -m "$checked"; g update-ref refs/remotes/origin/main main; g checkout -q --detach "$sha"
+  run_gates > "$T/t-$name/out" 2>&1 || rc=$?
+  [ "$rc" = "$want" ] || { cat "$T/t-$name/out" >&2; fail "$name: gates $rc, expected $want"; }
+  rc=0; dev_gate_record_pushed "$findings" || rc=3
+  [ "$rc" = "$want" ] || fail "$name: detector $rc, gates $want"
+  touch "$STATE/sent/$sha.fixer-gate"
+  if [ "$want" = 0 ]; then check_notice 0; else check_notice 1; fi
+  got=$(thread_of "$sha"); [ "$got" = "$author" ] || fail "$name: routed to '$got', expected '$author'"
+  got=$(thread_of "${sha:0:12}"); [ "$got" = "$author" ] || fail "$name (short sha): routed to '$got'"
+}
+if [ "$mode" = all ]; then
+  bad="t3-$good"
+  thread_case invalid "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "Thread: $good" 0 "$good"
+  thread_case missing "$(printf 'Loop: test\n%s' "$checked")" "Thread: mcp:$good" 0 "mcp:$good"
+  thread_case both "$(printf 'Loop: test\nsubject')" "$(printf 'Thread: %s\n%s' "$good" "$checked")" 0 "$good"
+  thread_case both-noverify "$(printf 'Loop: test\nsubject')" "Thread: $good" 3 "$good"
+  thread_case verify-badthread "$trailers" "$(printf '%s\nThread: %s' "$checked" "$bad")" 3 mcp:00000000-0000-0000-0000-000000000000
+  thread_case record-invalid "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "Thread: $bad" 3 "$bad"
+  thread_case record-nothread "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "$checked" 3 "$bad"
+  rec_sha=$(printf '%040d' 0) thread_case other-sha "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "Thread: $good" 3 "$bad"
 fi
 [ "$failures" = 0 ] || { echo "$failures gate-record regression check(s) failed" >&2; exit 1; }
