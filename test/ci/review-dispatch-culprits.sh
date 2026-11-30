@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib/no-real-t3.sh"   # the real T3 (t3 CLI, T3 MCP) is u
 # inside an if / || condition (review of 02828988f #7: "culprits_repaired: command not found" printed, test exited 0).
 command_not_found_handle() { echo "FAIL: command not found: $1 (a helper the test did not extract or stub)" >&2; kill -TERM $$ 2>/dev/null; exit 127; }
 cd "$(dirname "$0")/../.."
-eval "$(sed -n '/^thread_of() /p; /^fixer_receipt_thread() {/,/^}/p; /^range_threads() {/,/^}/p; /^culprit_threads() {/,/^}/p; /^notify_threads() {/,/^}/p' scripts/ci/review-dispatch.sh)"; for _f in thread_of fixer_receipt_thread range_threads culprit_threads notify_threads; do declare -F "$_f" >/dev/null || { echo "missing helper $_f (not extracted from the dispatcher)" >&2; exit 1; }; done
+eval "$(sed -n '/^verification_dir() {/,/^}/p; /^record_thread() {/,/^}/p; /^thread_id_valid() {/,/^}/p; /^trailer_thread() {/,/^}/p; /^thread_of() /p; /^fixer_receipt_thread() {/,/^}/p; /^range_threads() {/,/^}/p; /^culprit_threads() {/,/^}/p; /^notify_threads() {/,/^}/p' scripts/ci/review-dispatch.sh)"; for _f in thread_of fixer_receipt_thread range_threads culprit_threads notify_threads; do declare -F "$_f" >/dev/null || { echo "missing helper $_f (not extracted from the dispatcher)" >&2; exit 1; }; done
 SRC=$(mktemp -d)
 trap 'rm -rf "$SRC"' EXIT
 MAIN=main

@@ -23,7 +23,7 @@ LOG=$STATE/dispatch.log; log() { echo "$*" >> "$LOG"; }
 # the real gate (fixer_gate_pass / fixer_gate_scan) and the real slot-wait section
 eval "$(sed -n '/^FIXER_GATE_STALE_MIN=/,/^wake_fixer() {/{ /^wake_fixer() {/d; p; }' "$D")"
 eval "$(sed -n '/^DEV_SLOT_WAIT_MIN=/,/^dev_slot_wait() {/{ /^dev_slot_wait() {/d; p; }' "$D")"
-eval "$(fns dev_slot_wait effective_repairs reverted thread_of fixer_receipt_thread norm_tid culprit_threads or_supervisor \
+eval "$(fns dev_slot_wait effective_repairs reverted verification_dir record_thread thread_id_valid trailer_thread thread_of fixer_receipt_thread norm_tid culprit_threads or_supervisor \
   notify_threads notify_best_effort notice_fallback notify_attributed attribution attribute_finding finding_blocks finding_meta \
   finding_route findings_subset named_files author_window_open budget_spent)"
 for _f in fixer_gate_pass fixer_gate_scan dev_slot_wait dev_slot_hand dev_slot_own dev_slot_settled; do declare -F "$_f" >/dev/null || fail "missing helper $_f"; done
