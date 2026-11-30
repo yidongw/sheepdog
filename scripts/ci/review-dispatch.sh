@@ -1391,25 +1391,27 @@ dev_gate_record_pushed() { # dev_gate_record_pushed <findings> → 0 when origin
   # touch of a commit-verification path counted). The record is read as commit-gates.sh reads it — "Commit: <full sha>"
   # and a bare Verify: line followed by a checked item — at <verification-dir>/<sha>.txt, the directory the caller workflow
   # on $MAIN configures (its "verification-dir:" input; default scripts/ci/commit-verification, review.yml).
-  local f=$1 l short sha body n=0 vd need t
+  local f=$1 l short sha body msg n=0 vd t
   vd=$(verification_dir) || return 1
   while IFS= read -r l; do
     # git rev-parse --short honors core.abbrev (minimum 4); rev-parse below still requires an unambiguous commit.
-    # what the record must supply: a Verify: checklist, a Thread: address, or both; another error: no record fixes it
-    if [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Verify:\ \( ]]; then need=V
-    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Thread:\ \( ]]; then need=T
-    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +Verify:\ Thread:\ \( ]]; then need=VT
-    elif [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ Thread:.*is\ neither ]]; then need=T
+    # Only these errors are repairable by a record; the old error does not describe every current requirement.
+    if [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ missing\ trailer\(s\):\ +(Verify:|Thread:|Verify:\ Thread:)\ \( ]] ||
+       [[ "$l" =~ ERROR:\ commit\ ([0-9a-f]{4,40})\ Thread:.*is\ neither ]]; then short=${BASH_REMATCH[1]}
     else return 1; fi
-    short=${BASH_REMATCH[1]}
     sha=$(git -C "$SRC" rev-parse -q --verify "$short^{commit}" 2>/dev/null) || return 1
     body=$(git -C "$SRC" show "origin/$MAIN:$vd/$sha.txt" 2>/dev/null) || return 1
     grep -qxF "Commit: $sha" <<<"$body" || return 1
-    if [[ "$need" == V* ]]; then
+    msg=$(git -C "$SRC" show -s --format=%B "$sha") || return 1
+    # Revalidate every trailer as commit-gates.sh does. A replacement can remove Verify or Thread evidence that
+    # the previous record supplied, even when the old diagnostic only named the other missing/invalid trailer.
+    grep -qiE '^Loop:[[:space:]]*[^[:space:]]' <<<"$msg" || return 1
+    if ! awk 'BEGIN{v=0; ok=0} tolower($0) ~ /^verify:[[:space:]]*$/ {v=1; next} v && /^- \[[xX]\] *[^[:space:]]/ {ok=1} v && !/^- \[/ {v=0} END{exit ok?0:1}' <<<"$msg"; then
       awk 'BEGIN{v=0; ok=0} tolower($0) ~ /^verify:[[:space:]]*$/ {v=1; next} v && /^- \[[xX]\] *[^[:space:]]/ {ok=1} v && !/^- \[/ {v=0} END{exit ok?0:1}' <<<"$body" || return 1
     fi
-    t=$(record_thread "$body")
-    if [[ "$need" == *T ]] || [ -n "$t" ]; then thread_id_valid "$t" || return 1; fi   # the gate refuses any record's invalid Thread:
+    t=$(record_thread "$msg")
+    if grep -qiE '^Thread:[[:space:]]*[^[:space:]]' <<<"$body"; then t=$(record_thread "$body"); fi
+    thread_id_valid "$t" || return 1
     n=$((n + 1))
   done < <(grep -E '^\[gates .*ERROR' <<<"$f")
   [ "$n" -gt 0 ]
