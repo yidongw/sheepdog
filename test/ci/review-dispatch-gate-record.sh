@@ -80,13 +80,26 @@ if [ "$mode" != dirs ]; then
 fi
 # Thread: repairs (review of 632272ad7 #1 / #2): for each refused commit × record, gates, detector and author routing agree.
 good=11111111-1111-1111-1111-111111111111
-thread_case() { # <name> <commit trailers> <record body after Commit:> <gates accept: 0|3> <routed author>
-  local name=$1 body=$2 rec=$3 want=$4 author=$5 base sha findings rc=0 got directory=scripts/ci/commit-verification trusted
+thread_case() { # <name> <commit trailers> <replacement record body> <gates accept: 0|3> <routed author> [initial record body]
+  local name=$1 body=$2 rec=$3 want=$4 author=$5 initial=${6:-} base sha findings rc=0 got directory=scripts/ci/commit-verification trusted
   SRC=$T/t-$name/repo STATE=$T/t-$name/state trusted=$T/t-$name/trusted
   mkdir -p "$STATE/sent" "$trusted/$directory"; git init -q -b main "$SRC"
   g commit -q --allow-empty -m base -m "$trailers" -m "$checked"; base=$(g rev-parse HEAD)
   g checkout -q -b dev; g commit -q --allow-empty -m published -m "$body"; sha=$(g rev-parse HEAD)
+  if [ -n "$initial" ]; then
+    g checkout -q main; mkdir -p "$SRC/$directory"
+    printf 'Commit: %s\n%s\n' "$sha" "$initial" > "$SRC/$directory/$sha.txt"; cp "$SRC/$directory/$sha.txt" "$trusted/$directory/"
+    g add .; g commit -q -m 'initial record' -m "$trailers" -m "$checked"; g update-ref refs/remotes/origin/main main; g checkout -q --detach "$sha"
+  fi
   findings=$(run_gates | grep '^\[gates .*ERROR' | grep -v 'add to each') || true
+  if [ -n "$initial" ]; then
+    # The initial record satisfies one requirement, so only the other reaches the detector's old diagnostic.
+    if [[ "$initial" == Verify:* ]]; then
+      grep -q 'Thread:' <<<"$findings" && ! grep -qE 'missing trailer\(s\): +Verify:' <<<"$findings" || fail "$name: expected only a Thread error"
+    else
+      grep -q 'missing trailer(s):  Verify:' <<<"$findings" && ! grep -q 'Verify: Thread:' <<<"$findings" || fail "$name: expected only a Verify error"
+    fi
+  fi
   g checkout -q main; mkdir -p "$SRC/$directory"
   printf 'Commit: %s\n%s\n' "${rec_sha:-$sha}" "$rec" > "$SRC/$directory/$sha.txt"; cp "$SRC/$directory/$sha.txt" "$trusted/$directory/"
   g add .; g commit -q -m record -m "$trailers" -m "$checked"; g update-ref refs/remotes/origin/main main; g checkout -q --detach "$sha"
@@ -109,5 +122,11 @@ if [ "$mode" = all ]; then
   thread_case record-invalid "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "Thread: $bad" 3 "$bad"
   thread_case record-nothread "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "$checked" 3 "$bad"
   rec_sha=$(printf '%040d' 0) thread_case other-sha "$(printf 'Loop: test\nThread: %s\n%s' "$bad" "$checked")" "Thread: $good" 3 "$bad"
+  # Replacement records must preserve requirements hidden by the initial trusted record (44356ce21 #1).
+  thread_case invalid-drops-verify "$(printf 'Loop: test\nThread: %s' "$bad")" "Thread: $good" 3 "$good" "$checked"
+  thread_case missing-drops-verify 'Loop: test' "Thread: $good" 3 "$good" "$checked"
+  thread_case invalid-keeps-verify "$(printf 'Loop: test\nThread: %s' "$bad")" "$(printf 'Thread: %s\n%s' "$good" "$checked")" 0 "$good" "$checked"
+  thread_case verify-drops-thread 'Loop: test' "$checked" 3 '' "Thread: $good"
+  thread_case verify-keeps-thread 'Loop: test' "$(printf 'Thread: %s\n%s' "$good" "$checked")" 0 "$good" "Thread: $good"
 fi
 [ "$failures" = 0 ] || { echo "$failures gate-record regression check(s) failed" >&2; exit 1; }
