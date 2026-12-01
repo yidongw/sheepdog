@@ -254,13 +254,26 @@ export function buildPriorRoundBlock(p: PriorRound): string {
   ].join("\n");
 }
 
+/** Untrusted text (model output, a CLI's error) inside one of the gate's own log lines: one line, no control characters. The
+ *  log is read line by line (scripts/ci/review-evidence.sh), so text that starts a line can forge a marker or a finding. */
+export function oneLine(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+}
+/** Untrusted text shown for diagnosis: every line prefixed, so none can start with "review-gate:", "evidence:", "[gates"
+ *  or a "::workflow command". */
+export function quotedLines(s: string, maxChars: number): string {
+  // eslint-disable-next-line no-control-regex
+  return s.trim().slice(-maxChars).split(/[\r\n\u0085\u2028\u2029\u000b\u000c]+/).map((l) => `  | ${l.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")}`).join("\n");
+}
+
 /** review-gate's lines for a blocked verdict (stderr), read by scripts/ci/review-dispatch.sh findings() / prior-findings.sh:
  *  the round's ROUTE line, then per blocking finding its own block — "FINDING #n route=… commit=…" directly followed by
  *  "BLOCKED #n …" and its "evidence:" line (re-check of 32e2af473 #6: all FINDING lines first let the dispatcher's
  *  bounded extraction keep only metadata and no BLOCKED / evidence lines). "#n" is what Review-Disputed: refers to.
  *  Text is kept on one line each: an embedded newline would end a block for the line-based parsers. */
 export function gateBlockedLines(v: ParsedVerdict): string[] {
-  const one = (s: string) => s.replace(/\s*\n\s*/g, " ").trim();
+  const one = oneLine;
   const tag = (f: ReviewFinding) => `[${f.severity}${f.risk ? `, ${f.risk}` : ""}]`;
   const out = [`review-gate: ROUTE ${v.route}${v.routeReason ? ` — ${one(v.routeReason)}` : ""}`];
   const list = v.findings.length ? v.findings : [null];
@@ -782,7 +795,7 @@ export async function runReviewerProcess(
  *  real failure later as "ERROR: …"; the whole stderr was stored and reconcile shows its
  *  first 80 chars, so 5 deploy reviews on 2026-10-05 all read "Reading additional input
  *  from stdin..." while the cause was "Selected model is at capacity". Lead with the
- *  distinct ERROR lines (else the last non-banner line), then keep the rest for context. */
+ *  distinct ERROR lines (else the last non-banner line), on one bounded line, and nothing else of it. */
 /** A reviewer we stopped (timeout / output cap) leaves no transcript — codex runs
  *  `--ephemeral` — so "codex timed out after 3600000ms" alone cannot say what it was
  *  doing (5 narrative-commit timeouts 10-23..10-24, none diagnosable). Keep the tail
@@ -800,7 +813,8 @@ export function reviewerErrorSummary(stderr: string): string {
   const banner = REVIEWER_BANNER;
   const errors = [...new Set(lines.filter((l) => /^(ERROR|Error|error)\b[:\s]/.test(l)))];
   const lead = errors.length ? errors.join(" ") : [...lines].reverse().find((l) => !banner.test(l)) ?? "";
-  const rest = lines.filter((l) => !banner.test(l) && !errors.includes(l) && l !== lead).join("\n");
-  return [lead, rest].filter(Boolean).join("\n").trim();
+  // never the rest: codex prints the whole prompt (previous findings, untrusted repository text) to stderr — echoed at
+  // column 0 it read as 47 fresh "review-gate: BLOCKED" findings (tralyx 0bdda3043, run 46615298358, 12-01)
+  return oneLine(lead).slice(0, 800);
 }
 
