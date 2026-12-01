@@ -15,16 +15,29 @@ review_step_ran() { # stdin: a run's jobs answer → 1 when its review job's blo
 gate_section() { # stdin: a review job log WITHOUT timestamps; [<ran>] (default 1) → the gate's own lines: after the last
   # marker when the step ran; otherwise (no marker, or the step did not run) no "review-gate:" verdict line at all — only
   # commit-gate errors, plus the gate's own infrastructure lines when the step ran.
-  # The section ENDS at the gate's own failure line ("reviewer failed / timed out", "no parseable", "crashed"): the gate
-  # exits there without a verdict, so nothing after it — not even another marker — is the gate's. Older pins dump the
-  # reviewer's stderr (the prompt, with the previous findings) below it: tralyx 0bdda3043 (12-01) got 47 forged findings,
-  # and a forged block with an attestation also counts as a reviewed link of the coverage chain.
+  # The gate prints ONE marker, then either a verdict or its own failure line ("reviewer failed / timed out", "no parseable",
+  # "crashed"), never both. A failure line anywhere after a marker therefore leaves no verdict in the log: only that line is
+  # printed. Below it older pins dump the reviewer's stderr (the prompt, with the previous findings, even markers): tralyx
+  # 0bdda3043 (12-01) got 47 forged findings; above it an earlier step may have forged a marker, findings and a failure
+  # (re-check of 220e3a63b #1). Either order gives no finding and no verdict — never a forged one.
   awk -v ran="${1:-1}" '
-    /^review-gate: reviewing / && !end { m = NR }
+    /^review-gate: reviewing / { m = NR }
     { l[NR] = $0 }
-    m && !end && /^review-gate: (reviewer (failed|timed out)|no parseable|crashed)/ { end = NR }
-    END { if (ran != 0 && m) { for (i = m + 1; i <= (end ? end : NR); i++) print l[i] }
+    m && /^review-gate: (reviewer (failed|timed out)|no parseable|crashed)/ { if (!bad) bad = NR }
+    END { if (ran != 0 && bad) print l[bad]
+          else if (ran != 0 && m) { for (i = m + 1; i <= NR; i++) print l[i] }
           else { for (i = 1; i <= NR; i++) if (l[i] ~ (ran != 0 ? "^(\\[gates .*ERROR|review-gate: (reviewer|no parseable|crashed))" : "^\\[gates .*ERROR")) print l[i] } }'
+}
+review_section() { # <jobs answer> <raw review job log> → gate_section of what the blocking step itself printed: lines the runner
+  # stamped before that step's started_at (jobs API, whole seconds) belong to earlier steps and cannot pose as the reviewer.
+  # A line without a stamp continues the previous one. No started_at / the step did not run: the whole log, as before.
+  local ran start=""
+  ran=$(review_step_ran <<<"$1")
+  if [ "$ran" = 1 ]; then
+    start=$(jq -r '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review")][0] | [.steps[]? | select(.name | startswith("Review (blocking")) | .started_at][0] // ""' <<<"$1" 2>/dev/null || true)
+    [[ "$start" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]] || start=""
+  fi
+  awk -v s="${start:0:19}" '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { t = substr($0, 1, 19) } s == "" || t >= s' <<<"$2" | review_log_lines "$ran"
 }
 review_log_lines() { # stdin: a raw job log (GitHub's timestamp prefix on every line); [<ran>] → gate_section of it
   sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' | gate_section "${1:-1}"
@@ -34,7 +47,7 @@ review_blocked_verdict() { # <jobs answer> <raw review job log> → 0 when the r
   local ran
   ran=$(review_step_ran <<<"$1")
   [ "$ran" = 1 ] || return 1
-  grep -qE '^review-gate: BLOCKED #[0-9]+' <<<"$(review_log_lines 1 <<<"$2")"
+  grep -qE '^review-gate: BLOCKED #[0-9]+' <<<"$(review_section "$1" "$2")"
 }
 
 # ── THE verdict of a commit (owner 11-16; replaces every "newest verdict" / completion-time order) ──
