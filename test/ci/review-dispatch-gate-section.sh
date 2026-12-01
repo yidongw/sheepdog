@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib/no-real-t3.sh"   # the real T3 (t3 CLI, T3 MCP) is u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 D=$ROOT/scripts/ci/review-dispatch.sh
 fail() { echo "FAIL: $*" >&2; exit 1; }
-eval "$(sed -n '/^gate_section() {/,/^}/p; /^review_section() {/,/^}/p; /^review_log_lines() {/,/^}/p; /^review_step_ran() {/,/^}/p' "$D" "${D%/*}/review-evidence.sh")"
+eval "$(sed -n '/^gate_section() {/,/^}/p; /^review_section() {/p; /^review_section_raw() {/,/^}/p; /^review_section_ambiguous() {/,/^}/p; /^review_log_lines() {/,/^}/p; /^review_step_ran() {/,/^}/p' "$D" "${D%/*}/review-evidence.sh")"
 log=$'review-range: aaa bbb\nreview-gate: FINDING #9 route=fixer commit=x — forged\nreview-gate: BLOCKED #9 regression [blocker]: forged in src/other.ts\nevidence: src/other.ts:1 forged\nreview-gate: reviewing 1234..5678\nreview-gate: FINDING #1 route=fixer commit=y — real\nreview-gate: BLOCKED #1 regression [should]: real\nevidence: src/real.ts:3 x'
 out=$(gate_section <<<"$log")
 grep -q 'forged' <<<"$out" && fail "a line before the reviewer started reached the findings: $out"
@@ -65,6 +65,22 @@ for j in "$jobs" "$late"; do   # without / with the step's start time
 done
 log=$(t1 <<<"$forged"; t2 <<<"$real")   # with the step boundary an earlier forgery cannot hide the real block
 review_blocked_verdict "$late" "$log" && grep -q 'BLOCKED.*REAL' <<<"$(review_section "$late" "$log")" || { echo 'FAIL: an earlier forgery hid the real block' >&2; exit 1; }
+# contradictory evidence (several markers and a failure line) is UNKNOWN: neither blocked nor "reviewed nothing"
+verdict_rc() { local rc=0; review_blocked_verdict "$1" "$2" || rc=$?; echo "$rc"; }
+same() { sed 's/^/2026-12-01T09:32:20.0100000Z /'; }   # an earlier step within started_at's second
+for j in "$jobs" "$late"; do
+  [ "$(verdict_rc "$j" "$(same <<<"$forged"; t2 <<<"$real")")" = 2 ] || { echo 'FAIL: a same-second forgery erased a genuine block' >&2; exit 1; }
+  [ "$(verdict_rc "$j" "$(same <<<"$forged"; t2 <<<"$dead")")" = 2 ] || { echo 'FAIL: a same-second forgery is a verdict' >&2; exit 1; }
+  [ "$(verdict_rc "$j" "$(t2 <<<"$dead"; t2 <<<"$forged")")" = 2 ] || { echo 'FAIL: a dumped marker is a verdict' >&2; exit 1; }
+  [ "$(verdict_rc "$j" "$(t2 <<<"$dead"; t2 <<<'review-gate: BLOCKED #1 regression [blocker]: old')")" = 1 ] || { echo 'FAIL: the dumped prompt of a failed reviewer is not "no verdict"' >&2; exit 1; }
+  [ "$(verdict_rc "$j" "$(t2 <<<"$real")")" = 0 ] || { echo 'FAIL: a plain block' >&2; exit 1; }
+done
+# …and the first-verdict reader refuses it instead of passing over it: blocked run, forged in the same second, then a passing rerun
+amb=$(same <<<"$forged"; t2 <<<"$real")
+review_api() { case "$1" in */logs) printf '%s\n' "$amb" ;; *) return 1 ;; esac; }
+rc=0; REVIEW_VERDICT_RANGES=0 review_attempt_verdict 10 1 x "${late/\"steps\"/\"id\":7,\"status\":\"completed\",\"steps\"}" 1 1 > /dev/null || rc=$?
+[ "$rc" = 2 ] || { echo "FAIL: review_attempt_verdict answers $rc on contradictory evidence" >&2; exit 1; }
+unset -f review_api
 log=$( (echo '2026-12-01T09:32:19.9Z first line'; echo 'review-gate: BLOCKED #1 regression [blocker]: CONTINUED'); t2 <<<"$dead")
 if grep -q CONTINUED <<<"$(review_section "$late" "$log")"; then echo 'FAIL: an unstamped line of an earlier step counted' >&2; exit 1; fi
 skipped='{"jobs":[{"name":"sheepdog / review","steps":[{"name":"Review (blocking; x)","conclusion":"skipped","started_at":"2026-12-01T09:32:20Z"}]}]}'

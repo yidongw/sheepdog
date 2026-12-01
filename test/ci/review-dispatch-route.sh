@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 D=scripts/ci/review-dispatch.sh
 fns() { local n b; for n in "$@"; do b=$(sed -n "/^$n() {/,/^}/p; /^$n() { .*}\$/p" "$D" "${D%/*}/review-evidence.sh" "${D%/*}/review-repair.sh")  # a missing helper fails the test (it used to only print to stderr)
   if [ -z "$b" ]; then printf '{ echo "fns: helper %s not found in %s" >&2; exit 1; }\n' "$n" "$D"; else printf '%s\n' "$b"; fi; done; }
-eval "$(fns repair_effective author_group_key findings_cap gate_section review_section review_log_lines review_step_ran verification_dir record_thread thread_id_valid trailer_thread thread_of fixer_receipt_thread range_threads culprit_threads or_supervisor notify_threads devfix_fix_of fixer_ended launch_failed \
+eval "$(fns repair_effective author_group_key findings_cap gate_section review_section review_section_raw review_section_ambiguous review_log_lines review_step_ran verification_dir record_thread thread_id_valid trailer_thread thread_of fixer_receipt_thread range_threads culprit_threads or_supervisor notify_threads devfix_fix_of fixer_ended launch_failed \
   dev_carries_fix effective_repairs fix_reverted reverted hotfix_fix_pushed escalate_ended_fixer named_files blocked_author_reason \
   dev_blocked budget_spent norm_tid finding_blocks finding_meta finding_route review_round_route route_reason attribute_finding \
   attribution findings_subset att_of culprit_lines notify_attributed author_fixed author_turn split_fixer_failed \
