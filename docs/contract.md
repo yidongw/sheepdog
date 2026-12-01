@@ -75,8 +75,11 @@ what gets deployed. The workflow is [.github/workflows/review.yml](../.github/wo
 - **Verdict provenance and legacy recovery.** New blocking steps identify themselves with `verdict-v1` and declare
   `verdict_schema: 1` before execution. The gate writes `pass`, `blocked`, or `none` to the runner-owned `GITHUB_OUTPUT`
   file after it completes; the isolated reviewer cannot access that file. A subsequent trusted workflow step puts
-  that output into the same attempt's attestation, even after failure. Missing output is `unknown`. A versioned step
-  without its valid artifact remains unknown, including after artifact deletion; it never falls back to log inference.
+  that output into the same attempt's attestation, even after failure. Missing output is `unknown`. A successful step
+  without usable range proof has no verdict, so a later fully attested attempt can decide (e.g. after a failed upload).
+  A failed versioned step without its valid artifact remains unknown, including after artifact deletion, so losing
+  proof cannot erase a block. Unreadable evidence and contradictory structured outcomes also remain unknown;
+  versioned steps never fall back to log inference.
   The reader checks step outcome, schema, head, range and run/attempt binding. Diagnostic markers cannot erase a
   structured block or turn a structured reviewer crash into a block.
 

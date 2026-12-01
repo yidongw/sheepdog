@@ -76,6 +76,45 @@ case "${1:-all}" in all|provenance)
   done
   echo 'ok - trusted structured outcomes recover crashes and preserve first blocks without log inference'
   ;;&
+all|upload)
+  # A completed blocking step passed, but the subsequent attestation upload failed the job/run. With no range
+  # proof this is no usable verdict, and cannot approve on its own or borrow proof from a later attempt.
+  reset; listing 10 "review $A" 1 completed failure; attempt 10 1 1 success; modern 10 1 1
+  jq '.jobs[1].conclusion = "failure"' "$T/api/10.jobs" > "$T/j"; mv "$T/j" "$T/api/10.jobs"
+  expect "$A" any none 'a successful blocking step without an upload has no usable verdict'
+  [ "$(direct_verdict)" = 'none 1' ] || fail 'direct reader did not skip a pass without range proof'
+  if rp "$A" o/r "$P"; then fail 'a pass without range proof approved on its own'; fi
+  # A fully attested rerun supplies its own proof and becomes the first usable verdict, including for main rechecks.
+  for title in review recheck; do
+    reset; listing 10 "$title $A" 2 completed success
+    attempt 10 1 2 success; attempt 10 2 2 success; modern 10 1 2; modern 10 2 2; structured 10 2 pass
+    jq '.jobs[1].conclusion = "failure"' "$T/api/10.a1.jobs" > "$T/j"; mv "$T/j" "$T/api/10.a1.jobs"
+    expect "$A" any 'pass 10 2' 'a failed upload must not veto an attested rerun'
+    rp "$A" o/r "$P" || fail 'a failed upload permanently prevented approval'
+    if [ "$title" = recheck ]; then
+      expect "$A" recheck 'pass 10 2' 'main completion skips the unattested success'
+      REVIEW_PASSED_MODE=recheck rp "$A" o/r "$P" || fail 'main completion remained blocked by a failed upload'
+    fi
+    # Expired proof is also absent. Available but unreadable proof stays unknown rather than skipping a verdict.
+    structured 10 1 pass
+    jq 'if .id == 1001 then .expired = true else . end' "$T/api/10.arts" > "$T/j"; mv "$T/j" "$T/api/10.arts"
+    expect "$A" any 'pass 10 2' 'an expired successful artifact is no range proof'
+    jq 'del(.expired)' "$T/api/10.arts" > "$T/j"; mv "$T/j" "$T/api/10.arts"
+    : > "$T/api/1001.nozip"
+    expect "$A" any 'unknown 10 1' 'unreadable successful evidence still fails closed'
+    if rp "$A" o/r "$P"; then fail 'unreadable evidence permitted approval'; fi
+    rm "$T/api/1001.nozip"
+    # A failed step with the same missing upload may conceal a genuine block and must still fail closed.
+    attempt 10 1 2 failure; modern 10 1 2
+    rm "$T/api/1001.zip"; jq 'select(.id != 1001)' "$T/api/10.arts" > "$T/j"; mv "$T/j" "$T/api/10.arts"
+    expect "$A" any 'unknown 10 1' 'losing a failed step artifact cannot erase a block'
+    if rp "$A" o/r "$P"; then fail 'a missing failed artifact allowed the rerun to approve'; fi
+    structured 10 1 blocked
+    expect "$A" any 'blocked 10 1' 'a structured block still precedes the rerun'
+    if rp "$A" o/r "$P"; then fail 'a later attested pass erased a block'; fi
+  done
+  echo 'ok - a successful step with failed upload permits an attested rerun; failed steps and unreadable proof fail closed'
+  ;;&
 all|recovery)
   ambiguous_run
   expect "$A" any 'unknown 10 1' 'legacy ambiguity needs explicit adjudication'

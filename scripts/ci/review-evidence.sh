@@ -83,7 +83,8 @@ review_blocked_verdict() { # <jobs answer> <raw review job log> [<run id> <attem
 #   pass     the blocking step "Review (blocking …" succeeded AND the run carries a valid review attestation for <sha>
 #            (kind review). An unattested pass proves no range: it is no verdict (skipped).
 #   New verdict-v1 steps use the gate's file output, bound in their per-attempt attestation (pass|blocked|none). Missing
-#   structured proof is unknown, never downgraded to log inference. Legacy ambiguous failures need the explicit trusted
+#   range proof on a successful step is no verdict; missing structured proof on a failed step is unknown. Neither
+#   falls back to log inference. Legacy ambiguous failures need the explicit trusted
 #   adjudication ledger described in docs/contract.md; a later passing run alone is never a resolution.
 #   blocked  a legacy blocking step failed with the reviewer's own "review-gate: BLOCKED #n" (review_blocked_verdict). The
 #            reviewer's BLOCKED line in the step that ran is a block's evidence; it does not depend on the artifact
@@ -158,11 +159,13 @@ review_attempt_verdict() { # <run id> <attempt> <sha> <jobs answer> <run complet
   case "$st" in
     success)
       rc=0; k=$(review_attested_kind "$1" "$3" "$2" "$6") || rc=$?
-      [ "$rc" != 2 ] || return 2
+      # A successful step cannot conceal a block. No usable range proof is no verdict (e.g. a failed upload), so a
+      # subsequent attested attempt can decide. Unreadable evidence still fails closed, as does a failed step below.
+      [ "$rc" = 0 ] || return "$rc"
       if [ "$modern" -gt 0 ]; then
-        [ "$rc" = 0 ] && [ "${k%% *}" = review ] && jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null || return 2
+        [ "${k%% *}" = review ] && jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null || return 2
       fi
-      [ "$rc" = 0 ] && [ "${k%% *}" = review ] || return 1   # an unattested legacy pass is no verdict
+      [ "${k%% *}" = review ] || return 1
       if jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null; then
         [ "$(jq -r .verdict <<<"${k#* }")" = pass ] || return 2
       fi
