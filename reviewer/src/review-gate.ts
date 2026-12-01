@@ -21,8 +21,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
 import { loadEnvFile } from "./env-file.ts";
-import { buildPinBumpBlock, gateBlockedLines, isGatewayLoopStop, parseVerdict, priorRoundFromLog, runHeadlessReviewer } from "./reviewer.ts";
-import type { PinBump, ReviewFinding } from "./reviewer.ts";
+import { buildPinBumpBlock, gateBlockedLines, isGatewayLoopStop, oneLine, parseVerdict, priorRoundFromLog, quotedLines, runHeadlessReviewer } from "./reviewer.ts";
+import type { PinBump } from "./reviewer.ts";
 
 function flag(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -31,7 +31,6 @@ function flag(name: string): string | undefined {
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
 
-const tag = (f: ReviewFinding) => `[${f.severity}${f.risk ? `, ${f.risk}` : ""}]`;
 
 async function main(): Promise<number> {
   loadEnvFile(process.env.SHEEPDOG_ENV_FILE || undefined);
@@ -88,25 +87,22 @@ async function main(): Promise<number> {
     run = await runHeadlessReviewer(head, process.cwd(), timeoutMs, base, { prior, pin });
   }
   if (run.error) {
-    console.error(`review-gate: reviewer ${run.timedOut ? "timed out" : "failed"}: ${run.error}`);
-    console.error(run.stdout.trim().slice(-800));
+    console.error(`review-gate: reviewer ${run.timedOut ? "timed out" : "failed"}: ${oneLine(run.error).slice(0, 2000)}`);
+    if (run.stdout.trim()) console.error(quotedLines(run.stdout, 800));
     return 2;
   }
   const v = parseVerdict(run.stdout);
   if (!v) {
     console.error("review-gate: no parseable VERDICT line (not a pass). Reviewer output tail:");
-    console.error(run.stdout.trim().slice(-1500));
+    console.error(quotedLines(run.stdout, 1500));
     return 2;
   }
   // "#n" numbers the blocking findings: a fixer's `Review-Disputed: <finding #> …` trailer refers to it.
   // review-dispatch.sh reads `review-gate: BLOCKED` / `evidence:` lines as findings; NIT lines go only to its notes.
-  const top = v.findings[0];
-  const summary = `${v.verdict}${top ? ` ${tag(top)}` : ""}: ${v.finding}${v.evidence ? `\nevidence: ${v.evidence}` : ""}` +
-    v.findings.slice(1).map((f, i) => `\nreview-gate: BLOCKED #${i + 2} ${f.verdict} ${tag(f)}: ${f.finding}${f.evidence ? `\nevidence: ${f.evidence}` : ""}`).join("");
   // Advisory notes and nits never change the exit code; review-dispatch.sh relays them as non-blocking notes.
-  if (v.notes) console.log(`review-gate: NOTE (non-blocking): ${v.notes.replace(/\s+/g, " ")}`);
+  if (v.notes) console.log(`review-gate: NOTE (non-blocking): ${oneLine(v.notes)}`);
   for (const n of v.nits) {
-    console.log(`review-gate: NIT (non-blocking): ${n.verdict}: ${n.finding.replace(/\s+/g, " ")}${n.evidence ? ` (${n.evidence.replace(/\s+/g, " ")})` : ""}`);
+    console.log(`review-gate: NIT (non-blocking): ${n.verdict}: ${oneLine(n.finding)}${n.evidence ? ` (${oneLine(n.evidence)})` : ""}`);
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
     const { appendFileSync } = await import("node:fs");
@@ -116,7 +112,8 @@ async function main(): Promise<number> {
     );
   }
   if (v.verdict === "clean") {
-    console.log(`review-gate: ${summary}`);
+    console.log(`review-gate: clean: ${oneLine(v.finding)}`);
+    if (v.evidence) console.log(`evidence: ${oneLine(v.evidence)}`);
     return 0;
   }
   // Routing (owner 11-12): who fixes each blocking finding and the culprit commit the reviewer named ("-" = none),
@@ -128,7 +125,8 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (err: unknown) => {
-    console.error("review-gate: crashed:", err);
+    console.error(`review-gate: crashed: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 2000)}`);
+    if (err instanceof Error && err.stack) console.error(quotedLines(err.stack, 2000));
     process.exit(2);
   },
 );

@@ -36,3 +36,22 @@ sed -n '/^findings() {/,/^}/p; /^findings_tests() {/,/^}/p' "$D" | grep -q gate_
 grep -qx 'CI_SCRIPTS=$SHEEPDOG_CI' "$D" || fail "the dispatcher can still select a repository's own contract scripts"
 grep -q 'TRUSTED/scripts/ci' "$D" && fail "a repository-local scripts/ci path remains in the dispatcher"
 echo 'gate section: findings only from the reviewer section; approval scripts always sheepdog'"'"'s own'
+
+# The section ends at the gate's own failure line: what an older pin dumps below it (the prompt, previous findings, even a
+# marker) is no finding, no verdict and no reviewed link (tralyx 0bdda3043, run 46615298358).
+( ROOT=$(cd "$(dirname "$0")/../.." && pwd); source "$ROOT/scripts/ci/review-evidence.sh"
+eval "$(sed -n '/^review_infra_reason() {/,/^}/p' "$ROOT/scripts/ci/review-dispatch.sh")"
+jobs='{"jobs":[{"name":"sheepdog / review","steps":[{"name":"Review (blocking; x)","conclusion":"failure"}]}]}'
+ts() { sed 's/^/2026-12-01T09:32:13.0000000Z /'; }
+for stop in 'reviewer failed: ERROR: stream disconnected' 'reviewer timed out: codex timed out' 'no parseable VERDICT line (not a pass).' 'crashed: x'; do
+  for mark in '' 'review-gate: reviewing 1..2'; do
+    log=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: 60 known open finding(s) attached' "review-gate: $stop" 'Previous findings:' "$mark" 'review-gate: FINDING #1 route=author commit=abc' 'review-gate: BLOCKED #1 regression [should, funds]: old' 'evidence: old' '[gates 0] ERROR: old' | ts)
+    if review_blocked_verdict "$jobs" "$log"; then echo "FAIL: echo after '$stop' is a blocked verdict" >&2; exit 1; fi
+    f=$(review_log_lines 1 <<<"$log"); r=$(review_infra_reason "$f") || { echo "FAIL: '$stop' is not infrastructure" >&2; exit 1; }
+    [[ "$r" == "${stop}" ]] || { echo "FAIL: reason '$r'" >&2; exit 1; }
+  done
+done
+log=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: FINDING #1 route=fixer commit=abc' 'review-gate: BLOCKED #1 regression [blocker]: the reviewer failed: quoted' 'evidence: x' | ts)
+review_blocked_verdict "$jobs" "$log" || { echo 'FAIL: a real block was lost' >&2; exit 1; }
+)
+echo 'ok - the gate section ends at the reviewer failure'

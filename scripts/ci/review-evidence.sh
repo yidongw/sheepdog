@@ -14,9 +14,16 @@ review_step_ran() { # stdin: a run's jobs answer → 1 when its review job's blo
 }
 gate_section() { # stdin: a review job log WITHOUT timestamps; [<ran>] (default 1) → the gate's own lines: after the last
   # marker when the step ran; otherwise (no marker, or the step did not run) no "review-gate:" verdict line at all — only
-  # commit-gate errors, plus the gate's own infrastructure lines when the step ran
-  awk -v ran="${1:-1}" '{ l[NR] = $0 } /^review-gate: reviewing / { m = NR }
-    END { if (ran != 0 && m) { for (i = m + 1; i <= NR; i++) print l[i] }
+  # commit-gate errors, plus the gate's own infrastructure lines when the step ran.
+  # The section ENDS at the gate's own failure line ("reviewer failed / timed out", "no parseable", "crashed"): the gate
+  # exits there without a verdict, so nothing after it — not even another marker — is the gate's. Older pins dump the
+  # reviewer's stderr (the prompt, with the previous findings) below it: tralyx 0bdda3043 (12-01) got 47 forged findings,
+  # and a forged block with an attestation also counts as a reviewed link of the coverage chain.
+  awk -v ran="${1:-1}" '
+    /^review-gate: reviewing / && !end { m = NR }
+    { l[NR] = $0 }
+    m && !end && /^review-gate: (reviewer (failed|timed out)|no parseable|crashed)/ { end = NR }
+    END { if (ran != 0 && m) { for (i = m + 1; i <= (end ? end : NR); i++) print l[i] }
           else { for (i = 1; i <= NR; i++) if (l[i] ~ (ran != 0 ? "^(\\[gates .*ERROR|review-gate: (reviewer|no parseable|crashed))" : "^\\[gates .*ERROR")) print l[i] } }'
 }
 review_log_lines() { # stdin: a raw job log (GitHub's timestamp prefix on every line); [<ran>] → gate_section of it
