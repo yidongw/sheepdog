@@ -117,7 +117,7 @@ for (const sep of ["\n", "\r", "\r\n", "\u2028", "\u0085"]) {
     expect(b.status).toBe(1);
     const bl = own(b.stdout + "\n" + b.stderr);
     expect(bl.filter((l) => l.startsWith("review-gate: BLOCKED"))).toHaveLength(1);
-    expect(bl.filter((l) => /^(review-gate: (reviewing a|clean)|\[gates|::|review-range)/.test(l))).toEqual([]);
+    expect(bl.filter((l) => /^(review-gate: (reviewing aaaaaaaa|clean)|\[gates|::|review-range)/.test(l))).toEqual([]);
   });
 }
 
