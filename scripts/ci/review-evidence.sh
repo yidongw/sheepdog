@@ -49,15 +49,29 @@ review_section_ambiguous() { # stdin: a review job log without timestamps → 0 
 review_log_lines() { # stdin: a raw job log (GitHub's timestamp prefix on every line); [<ran>] → gate_section of it
   sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' | gate_section "${1:-1}"
 }
-review_blocked_verdict() { # <jobs answer> <raw review job log> → 0 when the reviewer's own section carries "review-gate:
+review_blocked_verdict() { # <jobs answer> <raw review job log> [<run id> <attempt> <head>] → 0 when the reviewer's own section carries "review-gate:
   # BLOCKED #n" and the blocking step ran: the only evidence a review BLOCKED (a crash, a gate failure or forged text is not);
   # 1 when it does not; 2 when the evidence contradicts itself (review_section_ambiguous): UNKNOWN — never "blocked", and never
   # "reviewed nothing", which would let a later passing run replace a genuine block
-  local ran raw
+  local ran raw resolution digest jid
   ran=$(review_step_ran <<<"$1")
   [ "$ran" = 1 ] || return 1
   raw=$(review_section_raw "$1" "$2")
-  if sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' <<<"$raw" | review_section_ambiguous; then return 2; fi
+  if sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' <<<"$raw" | review_section_ambiguous; then
+    # Historical logs cannot prove which marker is the gate's. Only an explicit operator adjudication shipped WITH
+    # this trusted reader can resolve them. Never read a ledger from the candidate's checkout or accept a later pass
+    # as a resolution. The identity AND exact raw log digest must match; conflicting/duplicate entries fail closed.
+    [ -n "${3:-}" ] && [ -n "${4:-}" ] && [ -n "${5:-}" ] || return 2
+    jid=$(jq -r '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review")][0].id // empty' <<<"$1")
+    digest=$(printf '%s' "$2" | sha256sum); digest=${digest%% *}
+    resolution=$(jq -er --arg repo "${REVIEW_REPO:-${REPO:-}}" --arg run "$3" --arg attempt "$4" --arg head "$5" --arg job "$jid" --arg digest "$digest" '
+      select(.schema == 1) | [.resolutions[] | select(.repo == $repo and .run_id == $run and .run_attempt == $attempt
+        and .head == $head and .job_id == $job and .log_sha256 == $digest and (.reason | type == "string" and length > 0))]
+      | select(length == 1) | .[0].verdict | select(. == "none" or . == "blocked")' \
+      "${BASH_SOURCE[0]%/*}/review-resolutions.json" 2>/dev/null) || return 2
+    [ "$resolution" = blocked ] && return 0
+    return 1
+  fi
   grep -qE '^review-gate: BLOCKED #[0-9]+' <<<"$(review_log_lines 1 <<<"$raw")"
 }
 
@@ -68,7 +82,10 @@ review_blocked_verdict() { # <jobs answer> <raw review job log> → 0 when the r
 # timestamps, never the listing order — and the first attempt whose review job ran to a verdict decides:
 #   pass     the blocking step "Review (blocking …" succeeded AND the run carries a valid review attestation for <sha>
 #            (kind review). An unattested pass proves no range: it is no verdict (skipped).
-#   blocked  the blocking step failed with the reviewer's own "review-gate: BLOCKED #n" (review_blocked_verdict). The
+#   New verdict-v1 steps use the gate's file output, bound in their per-attempt attestation (pass|blocked|none). Missing
+#   structured proof is unknown, never downgraded to log inference. Legacy ambiguous failures need the explicit trusted
+#   adjudication ledger described in docs/contract.md; a later passing run alone is never a resolution.
+#   blocked  a legacy blocking step failed with the reviewer's own "review-gate: BLOCKED #n" (review_blocked_verdict). The
 #            reviewer's BLOCKED line in the step that ran is a block's evidence; it does not depend on the artifact
 #            (deleting a blocked run's artifact must not turn a later pass into the verdict).
 #   fixes    a tests-only fix round (dev): blocking step skipped, review job succeeded, that attempt's trusted tests
@@ -122,26 +139,49 @@ review_attested_kind() { # <run id> <sha> <attempt> <latest attempt> → prints 
   k=$(jq -r .kind <<<"$a"); b=$(jq -r .base <<<"$a")
   case "$k" in review|tests-only-fix) ;; *) return 1 ;; esac
   [ "$b" != "$2" ] && git ${REVIEW_GIT_DIR:+-C "$REVIEW_GIT_DIR"} merge-base --is-ancestor "$b" "$2" 2>/dev/null || return 1
+  if jq -e 'has("verdict_schema")' <<<"$a" >/dev/null; then
+    # The schema was declared before the review; a missing final output is unknown. A versioned attestation cannot
+    # be downgraded to legacy by a missing/invalid verdict, nor borrowed from a different attempt.
+    jq -e --arg id "$1" --arg at "$at" '(.verdict_schema == 1) and (.run_id | tostring) == $id
+      and (.run_attempt | tostring) == $at and (.verdict == "pass" or .verdict == "blocked" or .verdict == "none" or .verdict == "unknown")' <<<"$a" >/dev/null || return 2
+  fi
   printf '%s %s\n' "$k" "$a"
 }
 review_attempt_verdict() { # <run id> <attempt> <sha> <jobs answer> <run completed 0|1> <latest attempt> → prints
   # "pass <attestation>" | "blocked [<attestation>]" | "fixes <attestation>"; 1 no verdict; 2 unknown
-  local j st jid log k rc
+  local j st jid log k rc v modern
   j=$(jq -c '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review")][0] // empty' <<<"$4" 2>/dev/null) || return 2
   if [ -z "$j" ]; then [ "$5" = 1 ] && return 1; return 2; fi   # not created yet: it may still review
   [ "$(jq -r '.status // "completed"' <<<"$j")" = completed ] || return 2   # not finished: it may still decide
   st=$(jq -r '[.steps[]? | select(.name | startswith("Review (blocking")) | .conclusion][0] // ""' <<<"$j") || return 2
+  modern=$(jq -r '[.steps[]? | select(.name | startswith("Review (blocking; verdict-v1;"))] | length' <<<"$j")
   case "$st" in
     success)
       rc=0; k=$(review_attested_kind "$1" "$3" "$2" "$6") || rc=$?
       [ "$rc" != 2 ] || return 2
-      [ "$rc" = 0 ] && [ "${k%% *}" = review ] || return 1   # an unattested pass is no verdict
+      if [ "$modern" -gt 0 ]; then
+        [ "$rc" = 0 ] && [ "${k%% *}" = review ] && jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null || return 2
+      fi
+      [ "$rc" = 0 ] && [ "${k%% *}" = review ] || return 1   # an unattested legacy pass is no verdict
+      if jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null; then
+        [ "$(jq -r .verdict <<<"${k#* }")" = pass ] || return 2
+      fi
       echo "pass ${k#* }" ;;
     failure)
+      if [ "$modern" -gt 0 ]; then
+        k=$(review_attested_kind "$1" "$3" "$2" "$6") || return 2
+        [ "${k%% *}" = review ] && jq -e 'has("verdict_schema")' <<<"${k#* }" >/dev/null || return 2
+        v=$(jq -r .verdict <<<"${k#* }")
+        case "$v" in
+          none) return 1 ;;
+          blocked) echo "blocked ${k#* }"; return 0 ;;
+          *) return 2 ;;   # interrupted output or an outcome inconsistent with the blocking step
+        esac
+      fi
       jid=$(jq -r '.id // empty' <<<"$j")
       [ -n "$jid" ] || return 2
       log=$(review_api "actions/jobs/$jid/logs") || return 2
-      rc=0; review_blocked_verdict "$4" "$log" || rc=$?
+      rc=0; review_blocked_verdict "$4" "$log" "$1" "$2" "$3" || rc=$?
       [ "$rc" = 0 ] || return "$rc"   # 1: a crash / gate failure reviewed nothing; 2: contradictory evidence, unknown
       # a block needs no artifact to stand; its range (repair scope, a repaired link) comes from this attempt only — read
       # unless the caller routes only (REVIEW_VERDICT_RANGES=0: the dispatcher, never an approval consumer)

@@ -72,6 +72,30 @@ what gets deployed. The workflow is [.github/workflows/review.yml](../.github/wo
   reading verdicts skips its own unfinished attempt (`REVIEW_SELF_RUN`). The dispatcher completes a main head only on
   `review-passed.sh`'s answer for its main verdict (`REVIEW_PASSED_MODE=recheck`: every page of the listing, the run
   concluded success, its tests passed); an unknown main verdict waits for the next run.
+- **Verdict provenance and legacy recovery.** New blocking steps identify themselves with `verdict-v1` and declare
+  `verdict_schema: 1` before execution. The gate writes `pass`, `blocked`, or `none` to the runner-owned `GITHUB_OUTPUT`
+  file after it completes; the isolated reviewer cannot access that file. A subsequent trusted workflow step puts
+  that output into the same attempt's attestation, even after failure. Missing output is `unknown`. A versioned step
+  without its valid artifact remains unknown, including after artifact deletion; it never falls back to log inference.
+  The reader checks step outcome, schema, head, range and run/attempt binding. Diagnostic markers cannot erase a
+  structured block or turn a structured reviewer crash into a block.
+
+  Older pins have only whole-job logs. A crash dumping markers and a same-second earlier-step forgery hiding a real
+  block can be indistinguishable. A passing rerun alone cannot resolve them. An operator can adjudicate the original
+  execution and publish an entry in `scripts/ci/review-resolutions.json` **with the trusted sheepdog reader bundle**:
+  `{repo, run_id, run_attempt, head, job_id, log_sha256, verdict, reason}`. IDs are decimal strings, `head` is the full
+  commit SHA, `verdict` is `none` (review execution failed without a verdict) or `blocked` (genuine completed block),
+  and `reason` records the execution evidence inspected and the adjudication rationale. `log_sha256` hashes the exact
+  job-log response after stripping trailing LF bytes, matching Bash command substitution; calculate it with
+  `python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read().rstrip(b"\n")).hexdigest())'`.
+  Inspect the original execution, not just marker count or a later verdict. Publish the adjudication through the
+  normal reviewed sheepdog change process, then update the consumer's trusted sheepdog bundle/pin to include it and
+  rerun the approval check. Do not copy records into candidate checkouts: the reader loads only its own adjacent
+  ledger. There is no environment/path override. Entries apply only to ambiguous legacy failures with the exact
+  repository/run/attempt/head/job/log binding; duplicates, conflicts, mismatches or missing evidence stay unknown.
+  An adjudicated crash lets the first subsequent attested verdict decide (so an already successful rerun can recover);
+  an adjudicated block still requires a `Review-Fix-Of:` repair. Neither a record nor a rerun can waive a structured
+  block or an unambiguous legacy block. The shipped ledger initially has no adjudications.
 - **A commit with nothing of its own is covered from what it equals**: no non-merge commit beyond the anchor and a tree
   identical to the anchor-side commit it contains (a "merge main into dev" with main's tree) — whatever its own review
   said; the dispatcher's merge-only rule (tralyx e964c6539, 11-15).

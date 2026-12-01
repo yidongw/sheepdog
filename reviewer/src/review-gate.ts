@@ -12,13 +12,13 @@
  * (the reviewer failed, timed out, or printed nothing parseable). 2 is deliberately a failure too: a review that did not
  * happen is not a pass.
  *
- * It writes nothing and wakes nobody itself: the dispatcher (scripts/ci/review-dispatch.sh) reads this step's log after
+ * It publishes its completed verdict through GITHUB_OUTPUT and wakes nobody itself: the dispatcher (scripts/ci/review-dispatch.sh) reads this step's log after
  * the run completes — `review-gate: ROUTE / FINDING #n / BLOCKED #n / evidence:` lines on stderr, NOTE / NIT lines on
  * stdout. The checkout in the current directory must be at <head> with <base> reachable.
  * Settings: the CODEREVIEW_* environment, optionally loaded from SHEEPDOG_ENV_FILE (reviewer.ts).
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 import { loadEnvFile } from "./env-file.ts";
 import { buildPinBumpBlock, gateBlockedLines, isGatewayLoopStop, oneLine, parseVerdict, priorRoundFromLog, quotedLines, runHeadlessReviewer } from "./reviewer.ts";
@@ -122,11 +122,18 @@ async function main(): Promise<number> {
   return 1;
 }
 
+// This file is a runner-owned channel, never reviewer stdout. The isolated reviewer has neither its environment nor
+// a writable mount of it. A killed gate publishes nothing; the workflow records "unknown", never a synthetic pass.
+function finish(code: number): never {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `verdict=${code === 0 ? "pass" : code === 1 ? "blocked" : "none"}\n`);
+  process.exit(code);
+}
+
 main().then(
-  (code) => process.exit(code),
+  (code) => finish(code),
   (err: unknown) => {
     console.error(`review-gate: crashed: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 2000)}`);
     if (err instanceof Error && err.stack) console.error(quotedLines(err.stack, 2000));
-    process.exit(2);
+    finish(2);
   },
 );
