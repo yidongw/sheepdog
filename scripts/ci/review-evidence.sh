@@ -19,7 +19,8 @@ gate_section() { # stdin: a review job log WITHOUT timestamps; [<ran>] (default 
   # "crashed"), never both. A failure line anywhere after a marker therefore leaves no verdict in the log: only that line is
   # printed. Below it older pins dump the reviewer's stderr (the prompt, with the previous findings, even markers): tralyx
   # 0bdda3043 (12-01) got 47 forged findings; above it an earlier step may have forged a marker, findings and a failure
-  # (re-check of 220e3a63b #1). Either order gives no finding and no verdict — never a forged one.
+  # (re-check of 220e3a63b #1). Either order gives no finding. Whether it is
+  # "no verdict" or "unknown" is review_blocked_verdict's decision (review_section_ambiguous).
   awk -v ran="${1:-1}" '
     /^review-gate: reviewing / { m = NR }
     { l[NR] = $0 }
@@ -28,7 +29,7 @@ gate_section() { # stdin: a review job log WITHOUT timestamps; [<ran>] (default 
           else if (ran != 0 && m) { for (i = m + 1; i <= NR; i++) print l[i] }
           else { for (i = 1; i <= NR; i++) if (l[i] ~ (ran != 0 ? "^(\\[gates .*ERROR|review-gate: (reviewer|no parseable|crashed))" : "^\\[gates .*ERROR")) print l[i] } }'
 }
-review_section() { # <jobs answer> <raw review job log> → gate_section of what the blocking step itself printed: lines the runner
+review_section_raw() { # <jobs answer> <raw review job log> → the raw lines the blocking step itself printed: lines the runner
   # stamped before that step's started_at (jobs API, whole seconds) belong to earlier steps and cannot pose as the reviewer.
   # A line without a stamp continues the previous one. No started_at / the step did not run: the whole log, as before.
   local ran start=""
@@ -37,17 +38,27 @@ review_section() { # <jobs answer> <raw review job log> → gate_section of what
     start=$(jq -r '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review")][0] | [.steps[]? | select(.name | startswith("Review (blocking")) | .started_at][0] // ""' <<<"$1" 2>/dev/null || true)
     [[ "$start" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]] || start=""
   fi
-  awk -v s="${start:0:19}" '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { t = substr($0, 1, 19) } s == "" || t >= s' <<<"$2" | review_log_lines "$ran"
+  awk -v s="${start:0:19}" '/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ { t = substr($0, 1, 19) } s == "" || t >= s' <<<"$2"
+}
+review_section() { review_section_raw "$1" "$2" | review_log_lines "$(review_step_ran <<<"$1")"; }   # → gate_section of them
+review_section_ambiguous() { # stdin: a review job log without timestamps → 0 when several markers AND a failure line after the first of
+  # them stand in it: one of them is not the gate's, and the log cannot say which (an earlier step printing within the
+  # step's first second — re-check of 192ac4fe3 #1 — or an old pin's dump that contains a marker)
+  awk '/^review-gate: reviewing / { m++ } m && /^review-gate: (reviewer (failed|timed out)|no parseable|crashed)/ { t = 1 } END { exit !(m > 1 && t) }'
 }
 review_log_lines() { # stdin: a raw job log (GitHub's timestamp prefix on every line); [<ran>] → gate_section of it
   sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' | gate_section "${1:-1}"
 }
 review_blocked_verdict() { # <jobs answer> <raw review job log> → 0 when the reviewer's own section carries "review-gate:
-  # BLOCKED #n" and the blocking step ran: the only evidence a review BLOCKED (a crash, a gate failure or forged text is not)
-  local ran
+  # BLOCKED #n" and the blocking step ran: the only evidence a review BLOCKED (a crash, a gate failure or forged text is not);
+  # 1 when it does not; 2 when the evidence contradicts itself (review_section_ambiguous): UNKNOWN — never "blocked", and never
+  # "reviewed nothing", which would let a later passing run replace a genuine block
+  local ran raw
   ran=$(review_step_ran <<<"$1")
   [ "$ran" = 1 ] || return 1
-  grep -qE '^review-gate: BLOCKED #[0-9]+' <<<"$(review_section "$1" "$2")"
+  raw=$(review_section_raw "$1" "$2")
+  if sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' <<<"$raw" | review_section_ambiguous; then return 2; fi
+  grep -qE '^review-gate: BLOCKED #[0-9]+' <<<"$(review_log_lines 1 <<<"$raw")"
 }
 
 # ── THE verdict of a commit (owner 11-16; replaces every "newest verdict" / completion-time order) ──
@@ -130,7 +141,8 @@ review_attempt_verdict() { # <run id> <attempt> <sha> <jobs answer> <run complet
       jid=$(jq -r '.id // empty' <<<"$j")
       [ -n "$jid" ] || return 2
       log=$(review_api "actions/jobs/$jid/logs") || return 2
-      review_blocked_verdict "$4" "$log" || return 1   # a crash / gate failure reviewed nothing
+      rc=0; review_blocked_verdict "$4" "$log" || rc=$?
+      [ "$rc" = 0 ] || return "$rc"   # 1: a crash / gate failure reviewed nothing; 2: contradictory evidence, unknown
       # a block needs no artifact to stand; its range (repair scope, a repaired link) comes from this attempt only — read
       # unless the caller routes only (REVIEW_VERDICT_RANGES=0: the dispatcher, never an approval consumer)
       if [ "${REVIEW_VERDICT_RANGES:-1}" = 1 ]; then

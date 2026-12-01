@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 D=scripts/ci/review-dispatch.sh
 fail() { echo "FAIL: $*" >&2; exit 1; }
 fns() { local n; for n in "$@"; do sed -n "/^$n() {/,/^}/p; /^$n() { .*}\$/p" "$D" "${D%/*}/review-evidence.sh" "${D%/*}/review-repair.sh"; done; }
-declare -F review_list >/dev/null || eval "$(fns review_list)"; eval "$(fns review_first_verdict review_attempt_verdict review_attested_kind review_verdict_load review_blocked_verdict review_log_lines gate_section review_section review_step_ran)"; eval "$(fns review_api review_verdict_list)"   # THE verdict reader the dispatcher's helpers call (review_first_verdict)
+declare -F review_list >/dev/null || eval "$(fns review_list)"; eval "$(fns review_first_verdict review_attempt_verdict review_attested_kind review_verdict_load review_blocked_verdict review_log_lines gate_section review_section review_section_raw review_section_ambiguous review_step_ran)"; eval "$(fns review_api review_verdict_list)"   # THE verdict reader the dispatcher's helpers call (review_first_verdict)
 source "${D%/*}/review-runs.sh"
 hotfix_pass_confirmed() { :; }   # the completion gate (review-passed.sh REVIEW_PASSED_MODE=recheck): review-first-verdict.sh / the API budget run test it
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -19,7 +19,7 @@ SRC=$T/src STATE=$T/state MAIN=main DEV=dev REPO=test/repo FIXER_GATE=$T/state/f
 mkdir -p "$STATE/sent" "$FIXER_GATE/queue"
 LOG=$STATE/dispatch.log; log() { echo "$*" >> "$LOG"; }
 source scripts/ci/review-notify.sh   # digest_add / digest_file
-eval "$(fns findings findings_tests findings_cap gate_section review_section review_log_lines review_step_ran verification_dir record_thread thread_id_valid trailer_thread thread_of fixer_receipt_thread norm_tid finding_blocks finding_meta finding_route attribute_finding attribution findings_subset \
+eval "$(fns findings findings_tests findings_cap gate_section review_section review_section_raw review_section_ambiguous review_log_lines review_step_ran verification_dir record_thread thread_id_valid trailer_thread thread_of fixer_receipt_thread norm_tid finding_blocks finding_meta finding_route attribute_finding attribution findings_subset \
   att_of named_files repair_effective fix_reverted reverted fix_of launch_failed)"
 eval "$(fns review_list)"   # the trusted-run filter (review-runs.sh rule) over the fake run list
 sect() { python3 - "$D" "$1" "$2" <<'PY'

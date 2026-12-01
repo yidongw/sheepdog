@@ -17,7 +17,7 @@ review_verdict() { # <run id> -> pass|blocked; setup failures, cancellation and 
       [ -n "$jid" ] || return 1
       # Consume the whole log before matching: grep -q in a pipe can SIGPIPE curl under pipefail.
       log=$(review_api "actions/jobs/$jid/logs") || return 2
-      review_blocked_verdict "$jobs" "$log" || return 1
+      review_blocked_verdict "$jobs" "$log" || return $?   # 1 no verdict · 2 contradictory evidence
       echo blocked ;;
     *) return 1 ;;
   esac
