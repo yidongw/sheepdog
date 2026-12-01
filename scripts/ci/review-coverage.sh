@@ -3,13 +3,22 @@
 # callers pass only run ids from its trusted listing. Missing proof widens the range at production time.
 # review_api returns JSON, log text or artifact bytes using the caller's existing authenticated client.
 . "$(dirname "${BASH_SOURCE[0]}")/review-evidence.sh"   # the one evidence reader
-review_verdict() { # <run id> -> pass|blocked; setup failures, cancellation and skips are not verdicts (exit 1);
+review_verdict() { # <run id> [<head>] -> pass|blocked; setup failures, cancellation and skips are not verdicts (exit 1);
   # exit 2 when the evidence could not be READ (API / log failure): unknown, which a caller deciding that a commit is
   # NOT blocked must treat as blocked (review of vpn-sub c3d6df140 #1)
-  local jobs st jid log
+  local jobs st jid log at v head=${2:-}
   jobs=$(review_api "actions/runs/$1/jobs") || return 2
   st=$(jq -r '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review") | .steps[]?
     | select(.name | startswith("Review (blocking")) | .conclusion][0] // ""' <<<"$jobs") || return 2
+  at=$(jq -r '[.jobs[]?.run_attempt // empty] | max // 1' <<<"$jobs") || return 2
+  if jq -e '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review") | .steps[]?
+      | select(.name | startswith("Review (blocking; verdict-v1;"))] | length > 0' <<<"$jobs" >/dev/null; then
+    [ -n "$head" ] || head=$(jq -r '[.jobs[]? | select((.name | sub("^.* / "; "")) == "review")][0].head_sha // empty' <<<"$jobs")
+    [ -n "$head" ] || return 2
+    v=$(review_attempt_verdict "$1" "$at" "$head" "$jobs" 1 "$at") || return $?
+    case "${v%% *}" in pass|blocked) echo "${v%% *}" ;; *) return 1 ;; esac
+    return 0
+  fi
   case "$st" in
     success) echo pass ;;
     failure)
@@ -17,7 +26,7 @@ review_verdict() { # <run id> -> pass|blocked; setup failures, cancellation and 
       [ -n "$jid" ] || return 1
       # Consume the whole log before matching: grep -q in a pipe can SIGPIPE curl under pipefail.
       log=$(review_api "actions/jobs/$jid/logs") || return 2
-      review_blocked_verdict "$jobs" "$log" || return $?   # 1 no verdict · 2 contradictory evidence
+      review_blocked_verdict "$jobs" "$log" "$1" "$at" "$head" || return $?   # 1 no verdict · 2 contradictory evidence
       echo blocked ;;
     *) return 1 ;;
   esac
@@ -104,7 +113,7 @@ _review_link() {
   k=$(jq -r .kind <<<"$att")
   case "$k" in
     review)
-      v=${6:-}; [ -n "$v" ] || v=$(review_verdict "$1") || return 1
+      v=${6:-}; [ -n "$v" ] || v=$(review_verdict "$1" "$2") || return 1
       [ "$v" != fixes ] || return 1
       [ "$v" = pass ] || [ "${REVIEW_LINK_PRODUCER:-0}" = 1 ] || repaired "$2" "$4" || return 1 ;;
     tests-only-fix)

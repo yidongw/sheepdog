@@ -348,7 +348,7 @@ jobs:
           # run_id / run_attempt bind it to this attempt (review of 9ce09a6e2 #3: a rerun must not lend its range to another attempt)
           jq -nc --arg head "$(git rev-parse HEAD)" --arg base "$REVIEW_BASE" --arg kind "$KIND" --arg main "$REVIEW_MAIN" --arg ms "${REVIEW_MAINSIDE:-}" \
             --arg rid "$GITHUB_RUN_ID" --arg ra "$GITHUB_RUN_ATTEMPT" \
-            '{head: $head, base: $base, kind: $kind, main: $main} + {run_id: $rid, run_attempt: $ra} + (if $ms == "" then {} else {mainside: $ms} end)' > ../attest/review-attestation.json
+            '{head: $head, base: $base, kind: $kind, main: $main} + {verdict_schema: 1, verdict: "unknown"} + {run_id: $rid, run_attempt: $ra} + (if $ms == "" then {} else {mainside: $ms} end)' > ../attest/review-attestation.json
           cat ../attest/review-attestation.json
         env:
           KIND: ${{ steps.range.outputs.kind }}
@@ -375,7 +375,8 @@ jobs:
           OPEN_FINDINGS: ${{ inputs.open-findings-file }}
       # (b) a tests-only fix round: this step is SKIPPED (not a pass); review-passed.sh decides from the attestation kind.
       # The step name is part of the contract: review-passed.sh and the dispatcher look for "Review (blocking".
-      - name: Review (blocking; sheepdog's reviewer, this repository's diff)
+      - name: Review (blocking; verdict-v1; sheepdog's reviewer, this repository's diff)
+        id: blocking
         if: steps.range.outputs.kind == 'review'
         working-directory: candidate
         run: |
@@ -388,6 +389,15 @@ jobs:
         env:
           REVIEWER_ENV_FILE: ${{ inputs.reviewer-env-file }}
           SHEEPDOG_REPO: ${{ inputs.sheepdog-repository }}
+      # The verdict comes from the gate's file output, never from the job log or the reviewer's stdout. An interrupted
+      # process/step leaves "unknown"; tests-only rounds have no review verdict. Publish also after a gate failure.
+      - name: Attestation (completed verdict)
+        if: ${{ !cancelled() && steps.attest.outcome == 'success' }}
+        run: |
+          jq --arg v "${VERDICT:-unknown}" '.verdict = $v' attest/review-attestation.json > attest/final.json
+          mv attest/final.json attest/review-attestation.json
+        env:
+          VERDICT: ${{ steps.blocking.outputs.verdict }}
       # (d) only this run's attestation, also for a blocked review (a repaired blocked round is a link of the chain)
       - if: ${{ !cancelled() && steps.attest.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

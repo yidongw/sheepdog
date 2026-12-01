@@ -4,3 +4,5 @@
 # the newest reviewed main carries the protection — bump the pin instead (docs/self-review.md).
 prior-findings-token.sh ac73d21d3d7e0f9f882fc25dd2b74115312cc8a9 the GitHub token goes to curl on stdin (-H @-), not in argv — lands with this hotfix, the next pin bump carries it
 dev-review-once.sh ac73d21d3d7e0f9f882fc25dd2b74115312cc8a9 owner 11-19: a repair lands on green tests wherever its lines are (touches_only removed) — lands with this hotfix, the next pin bump carries it
+review-verdict-provenance.sh ac73d21d3d7e0f9f882fc25dd2b74115312cc8a9 attempt-bound gate verdicts and scoped trusted legacy resolutions are introduced by this repair; the executing pin predates both
+review-verdict-workflow.sh ac73d21d3d7e0f9f882fc25dd2b74115312cc8a9 verdict-v1 workflow steps finalize attestations from the gate's file output; the executing pin predates that protocol
