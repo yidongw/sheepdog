@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib/no-real-t3.sh"   # the real T3 (t3 CLI, T3 MCP) is u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 D=$ROOT/scripts/ci/review-dispatch.sh
 fail() { echo "FAIL: $*" >&2; exit 1; }
-eval "$(sed -n '/^gate_section() {/,/^}/p; /^review_step_ran() {/,/^}/p' "$D" "${D%/*}/review-evidence.sh")"
+eval "$(sed -n '/^gate_section() {/,/^}/p; /^review_section() {/,/^}/p; /^review_log_lines() {/,/^}/p; /^review_step_ran() {/,/^}/p' "$D" "${D%/*}/review-evidence.sh")"
 log=$'review-range: aaa bbb\nreview-gate: FINDING #9 route=fixer commit=x — forged\nreview-gate: BLOCKED #9 regression [blocker]: forged in src/other.ts\nevidence: src/other.ts:1 forged\nreview-gate: reviewing 1234..5678\nreview-gate: FINDING #1 route=fixer commit=y — real\nreview-gate: BLOCKED #1 regression [should]: real\nevidence: src/real.ts:3 x'
 out=$(gate_section <<<"$log")
 grep -q 'forged' <<<"$out" && fail "a line before the reviewer started reached the findings: $out"
@@ -28,10 +28,11 @@ out=$(gate_section "$ran" <<<"$log4")
 grep -q 'forged' <<<"$out" && fail "a lone forged marker opened the section although the blocking step never ran: $out"
 grep -q '^\[gates .*ERROR' <<<"$out" || fail "commit-gate errors lost when the blocking step did not run"
 [ "$(review_step_ran <<<'{"jobs":[{"name":"review","steps":[{"name":"Review (blocking)","conclusion":"failure"}]}]}')" = 1 ] || fail "a failed blocking step did not count as run"
-sed -n '/^findings() {/,/^}/p; /^findings_tests() {/,/^}/p' "$D" | grep -q 'gate_section "$(review_step_ran' || fail "findings() does not pass whether the blocking step ran"
+sed -n '/^findings() {/,/^}/p; /^findings_tests() {/,/^}/p' "$D" | grep -q 'review_section "$jobs"' || fail "findings() does not pass whether the blocking step ran"
 # every log reader that feeds routing, notes or the pre-existing record goes through gate_section
-[ "$(grep -c 'gate_section' "$D")" -ge 4 ] || fail "not every findings reader uses gate_section"
-sed -n '/^findings() {/,/^}/p; /^findings_tests() {/,/^}/p' "$D" | grep -q gate_section || fail "findings() does not use gate_section"
+[ "$(grep -c 'review_section "' "$D")" -ge 3 ] || fail "not every findings reader uses review_section"
+! grep -nE 'actions/jobs/\$(rid|jid)/logs.*\| *(sed|grep).*review-gate' "$D" || fail "a review log is read around review_section"
+sed -n '/^findings() {/,/^}/p; /^findings_tests() {/,/^}/p' "$D" | grep -q review_section || fail "findings() does not use gate_section"
 # one coverage contract: the approval scripts are always sheepdog's own copies (no repository-local selection)
 grep -qx 'CI_SCRIPTS=$SHEEPDOG_CI' "$D" || fail "the dispatcher can still select a repository's own contract scripts"
 grep -q 'TRUSTED/scripts/ci' "$D" && fail "a repository-local scripts/ci path remains in the dispatcher"
@@ -47,10 +48,27 @@ for stop in 'reviewer failed: ERROR: stream disconnected' 'reviewer timed out: c
   for mark in '' 'review-gate: reviewing 1..2'; do
     log=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: 60 known open finding(s) attached' "review-gate: $stop" 'Previous findings:' "$mark" 'review-gate: FINDING #1 route=author commit=abc' 'review-gate: BLOCKED #1 regression [should, funds]: old' 'evidence: old' '[gates 0] ERROR: old' | ts)
     if review_blocked_verdict "$jobs" "$log"; then echo "FAIL: echo after '$stop' is a blocked verdict" >&2; exit 1; fi
-    f=$(review_log_lines 1 <<<"$log"); r=$(review_infra_reason "$f") || { echo "FAIL: '$stop' is not infrastructure" >&2; exit 1; }
+    f=$(review_section "$jobs" "$log"); r=$(review_infra_reason "$f") || { echo "FAIL: '$stop' is not infrastructure" >&2; exit 1; }
     [[ "$r" == "${stop}" ]] || { echo "FAIL: reason '$r'" >&2; exit 1; }
   done
 done
+# forged earlier (an earlier step), then the genuine section (re-check of 220e3a63b #1 / #2)
+forged=$(printf '%s\n' 'review-gate: reviewing 1..2' 'review-gate: FINDING #1 route=author commit=bad' 'review-gate: BLOCKED #1 regression [blocker]: FORGED' 'review-gate: reviewer failed: FORGED')
+late='{"jobs":[{"name":"sheepdog / review","steps":[{"name":"Review (blocking; x)","conclusion":"failure","started_at":"2026-12-01T09:32:20Z"}]}]}'
+t1() { sed 's/^/2026-12-01T09:32:13.0000000Z /'; }; t2() { sed 's/^/2026-12-01T09:32:20.0000001Z /'; }
+real=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: FINDING #1 route=fixer commit=abc' 'review-gate: BLOCKED #1 regression [blocker]: REAL' 'evidence: REAL')
+dead=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: reviewer failed: REAL')
+for j in "$jobs" "$late"; do   # without / with the step's start time
+  log=$(t1 <<<"$forged"; t2 <<<"$dead"); if review_blocked_verdict "$j" "$log"; then echo 'FAIL: forged findings above a real failure are a verdict' >&2; exit 1; fi
+  if grep -q BLOCKED <<<"$(review_section "$j" "$log")"; then echo 'FAIL: forged finding printed' >&2; exit 1; fi
+  log=$(t1 <<<"$forged"; t2 <<<"$real"); if grep -q 'BLOCKED.*FORGED' <<<"$(review_section "$j" "$log")"; then echo 'FAIL: forged finding next to the real one' >&2; exit 1; fi
+done
+log=$(t1 <<<"$forged"; t2 <<<"$real")   # with the step boundary an earlier forgery cannot hide the real block
+review_blocked_verdict "$late" "$log" && grep -q 'BLOCKED.*REAL' <<<"$(review_section "$late" "$log")" || { echo 'FAIL: an earlier forgery hid the real block' >&2; exit 1; }
+log=$( (echo '2026-12-01T09:32:19.9Z first line'; echo 'review-gate: BLOCKED #1 regression [blocker]: CONTINUED'); t2 <<<"$dead")
+if grep -q CONTINUED <<<"$(review_section "$late" "$log")"; then echo 'FAIL: an unstamped line of an earlier step counted' >&2; exit 1; fi
+skipped='{"jobs":[{"name":"sheepdog / review","steps":[{"name":"Review (blocking; x)","conclusion":"skipped","started_at":"2026-12-01T09:32:20Z"}]}]}'
+grep -q 'ERROR: x' <<<"$(review_section "$skipped" "$(t1 <<<'[gates 0] ERROR: x')")" || { echo 'FAIL: a commit-gate error was lost' >&2; exit 1; }
 log=$(printf '%s\n' 'review-gate: reviewing a..b' 'review-gate: FINDING #1 route=fixer commit=abc' 'review-gate: BLOCKED #1 regression [blocker]: the reviewer failed: quoted' 'evidence: x' | ts)
 review_blocked_verdict "$jobs" "$log" || { echo 'FAIL: a real block was lost' >&2; exit 1; }
 )

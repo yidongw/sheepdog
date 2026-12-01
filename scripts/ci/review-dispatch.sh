@@ -236,7 +236,7 @@ findings() { # findings <run id> [<review jobs, already read>] [<current tests j
     if gl=$(ghm api "repos/$REPO/actions/jobs/$rid/logs" 2>/dev/null); then
       review_available=1
       # Ownership, repair routing and rollback use this same bounded snapshot.
-      sed -E 's/^[^ ]+ //' <<<"$gl" | gate_section "$(review_step_ran <<<"$jobs")" \
+      review_section "$jobs" "$gl" \
         | grep -E '^(review-gate: (BLOCKED|FINDING|ROUTE|reviewer|no parseable|crashed|NOTE)|evidence:|\[gates .*ERROR)' | findings_cap || true
     else echo 'review-gate: reviewer failed: finding log unavailable'; fi
   else
@@ -298,7 +298,7 @@ notes_of() { # notes_of <run id> → the reviewer's non-blocking notes ("" when 
   nj=$(ghm api "repos/$REPO/actions/runs/$1/jobs" 2>/dev/null) || return 0
   rid=$(jq -r '.jobs[] | select((.name | sub("^.* / "; "")) == "review") | .id' <<<"$nj" 2>/dev/null | head -1)
   [ -n "$rid" ] || return 0
-  n=$(ghm api "repos/$REPO/actions/jobs/$rid/logs" 2>/dev/null | sed -E 's/^[^ ]+ //' | gate_section "$(review_step_ran <<<"$nj")" \
+  n=$(review_section "$nj" "$(ghm api "repos/$REPO/actions/jobs/$rid/logs" 2>/dev/null)" \
     | grep -E '^review-gate: (NOTE|NIT)' | sed -E 's/^review-gate: NOTE \(non-blocking\): //; s/^review-gate: NIT \(non-blocking\): /nit: /' | head -8 || true)
   [ -n "$n" ] && printf '\nreview notes (non-blocking): %s' "$n"
   return 0
@@ -2436,7 +2436,7 @@ preexisting_record() { # preexisting_record <H> <run id> [<its jobs answer, alre
   if [ -z "$rid" ]; then touch "$m"; return 0; fi   # no review job: nothing to record
   jlog=$(ghm api "repos/$REPO/actions/jobs/$rid/logs" 2>/dev/null) || return 0
   [ -n "$jlog" ] || return 0
-  p=$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ //' <<<"$jlog" | gate_section "$(review_step_ran <<<"$jobs")" | grep -E '^review-gate: (NIT|NOTE) \(non-blocking\): .*\[pre-existing\]' | head -20 || true)
+  p=$(review_section "$jobs" "$jlog" | grep -E '^review-gate: (NIT|NOTE) \(non-blocking\): .*\[pre-existing\]' | head -20 || true)
   if [ -n "$p" ]; then { echo "[$(date -u +%FT%TZ)] main ${1:0:9} (run $2):"; printf '%s\n' "$p"; echo; } >> "$STATE/preexisting-findings.log" || return 0; fi
   touch "$m"
 }

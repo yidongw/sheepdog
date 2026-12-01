@@ -35,7 +35,7 @@ for s in $fixes; do
   jid=$(jq -r '.jobs[]? | select((.name | sub("^.* / "; "")) == "review") | .id' <<<"$rfv_jobs" 2>/dev/null | sed -n '1p')
   [ -n "$jid" ] || { note "run $rid (${s:0:12}): no review job"; continue; }
   # the reviewer's own section of a step that ran only (review-evidence.sh)
-  out=$(api "actions/jobs/$jid/logs" | review_log_lines "$(review_step_ran <<<"$rfv_jobs")" | grep -E '^(review-gate: (BLOCKED|NIT)|evidence:)')
+  out=$(review_section "$rfv_jobs" "$(api "actions/jobs/$jid/logs")" | grep -E '^(review-gate: (BLOCKED|NIT)|evidence:)')
   if [ -n "$out" ]; then printf '== the review that blocked %s (run %s):\n%s\n' "$s" "$rid" "$out"; note "previous findings of ${s:0:12} attached (run $rid)"
   else note "run $rid (${s:0:12}): log unavailable or no findings in it"; fi
 done
