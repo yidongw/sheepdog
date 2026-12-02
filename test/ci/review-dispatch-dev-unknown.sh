@@ -44,12 +44,20 @@ grep -q "alert $R" "$T/calls" || fail "a real commit's unreadable verdict no lon
 test -s "$STATE/sent/$R.verdict-unknown-since" || fail "a real commit's unknown episode was not recorded"
 echo 'real commit: unknown alerts'
 
-# 3. any readable answer ends the episode: no verdict (1), still deciding (3), a verdict (0)
-for rc in 1 3 0; do
-  echo 1 > "$STATE/sent/$R.verdict-unknown-since"; RC[$R]=$rc; walk
+# 3. the episode ends on a decided verdict (0) or "no verdict" from the complete listing (1); still deciding (3) — a pending
+#    run can mask an older unreadable one — and a bounded window's "no verdict" keep it (review of d4ec3d1e5 #1)
+for rc in 1 0; do
+  rm -f "$DEV_VERDICTS/.full"; echo 1 > "$STATE/sent/$R.verdict-unknown-since"; RC[$R]=$rc; walk
+  test "$dev_full_listing" = 1 || fail "setup: the complete listing was not read"
   test ! -e "$STATE/sent/$R.verdict-unknown-since" || fail "answer $rc kept a stale unknown-since marker"
 done
-echo 'a readable answer ends the unknown episode'
+rm -f "$DEV_VERDICTS/.full"; echo 1 > "$STATE/sent/$R.verdict-unknown-since"; RC[$R]=3; walk
+test -s "$STATE/sent/$R.verdict-unknown-since" || fail "a pending run (still deciding) ended the unknown episode"
+mkdir -p "$DEV_VERDICTS"; touch "$DEV_VERDICTS/.full"; echo 1 > "$STATE/sent/$R.verdict-unknown-since"; RC[$R]=1; walk
+test "$dev_full_listing" = 0 || fail "setup: the bounded window was not used"
+test -s "$STATE/sent/$R.verdict-unknown-since" || fail "a bounded window's 'no verdict' ended the unknown episode"
+rm -f "$STATE/sent/$R.verdict-unknown-since" "$DEV_VERDICTS/.full"
+echo 'only a decided verdict or confirmed absence ends the unknown episode'
 
 # 4. a real blocked commit is still unrepaired; a merge-only blocked one never is
 RC[$MO]=0 RC[$R]=0; walk

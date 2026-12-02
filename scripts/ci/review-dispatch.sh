@@ -1522,8 +1522,12 @@ dev_unrepaired_load() { # once per run: dev_unrepaired = "<S> <run> <attempt> <c
     rc=0; dev_commit_verdict "$s" || rc=$?
     case "$rc" in
       2) dev_unknown_verdict "$s"; continue ;;
-      4) continue ;; # unavailable or incomplete listing: preserve the existing episode
-      *) rm -f "$STATE/sent/$s.verdict-unknown-since" ;;   # readable again (or nothing to read): the unknown episode ends
+      # the episode ends only on a decided verdict, or "no verdict" read from the COMPLETE listing. Still deciding (3) can
+      # be a newer pending run masking an older unreadable one (in a bounded window, or a rerun attempt over an unreadable
+      # attempt 1), and a bounded window's "no verdict" can miss older runs: both keep the episode (review of d4ec3d1e5 #1)
+      0) rm -f "$STATE/sent/$s.verdict-unknown-since" ;;
+      1) [ "$dev_full_listing" != 1 ] || rm -f "$STATE/sent/$s.verdict-unknown-since" ;;
+      *) continue ;;   # 3 still deciding, 4 inconclusive listing: the existing episode stands
     esac
     [ "$rc" = 0 ] || continue
     [ "${dcv%% *}" = blocked ] || continue
