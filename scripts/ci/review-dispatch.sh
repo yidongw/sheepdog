@@ -1512,14 +1512,16 @@ dev_unrepaired_load() { # once per run: dev_unrepaired = "<S> <run> <attempt> <c
     if review_verdict_load; then dev_full_listing=1; [ -n "${DRY:-}" ] || touch "$DEV_VERDICTS/.full"; fi
   fi
   for s in $(git -C "$SRC" rev-list -n "$DEV_WALK_MAX" "origin/$MAIN..$head" 2>/dev/null | tac); do
+    # nothing of its own beyond main: never blocks coverage, whatever its verdict — so an unreadable verdict of it (e.g. a
+    # merge-only round the wrapper cancelled) is never "unknown" either (11-13 029621a72 alerted 19 days later)
+    if dev_merge_only "$s"; then rm -f "$STATE/sent/$s.verdict-unknown-since"; continue; fi
     rc=0; dev_commit_verdict "$s" || rc=$?
     case "$rc" in
-      0) rm -f "$STATE/sent/$s.verdict-unknown-since" ;;
       2) dev_unknown_verdict "$s"; continue ;;
-      *) continue ;;
+      *) rm -f "$STATE/sent/$s.verdict-unknown-since" ;;   # readable again (or nothing to read): the unknown episode ends
     esac
+    [ "$rc" = 0 ] || continue
     [ "${dcv%% *}" = blocked ] || continue
-    dev_merge_only "$s" && continue                              # nothing of its own beyond main: never blocks coverage
     if (cd "$SRC" && repaired "$s" "$head"); then continue; fi
     dev_unrepaired+="$s ${dcv#* }"$'\n'
   done
