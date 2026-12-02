@@ -56,3 +56,24 @@ RC[$MO]=0 RC[$R]=0; walk
 grep -q "^$R " <<<"$dev_unrepaired" || fail "a real blocked commit is no longer unrepaired"
 if grep -q "^$MO " <<<"$dev_unrepaired"; then fail "a merge-only commit was listed as unrepaired"; fi
 echo 'dev unknown checks passed'
+
+# Exercise the real reader: a failed or bounded listing cannot confirm absence.
+eval "$(sed -n '/^dev_commit_verdict() {/,/^}/p' "$D")"
+review_list() { return 1; }
+review_verdict_load() { return 1; }
+echo 1 > "$STATE/sent/$R.verdict-unknown-since"
+rm -f "$DEV_VERDICTS/.full"
+walk
+test -s "$STATE/sent/$R.verdict-unknown-since" || fail "failed listings cleared the episode"
+review_list() { return 0; }
+walk
+test -s "$STATE/sent/$R.verdict-unknown-since" || fail "bounded listing absence cleared the episode"
+review_verdict_load() { review_verdict_runs=""; return 0; }
+walk
+test ! -e "$STATE/sent/$R.verdict-unknown-since" || fail "complete listing absence kept the episode"
+echo 'listing uncertainty preserves the episode; confirmed absence clears it'
+
+# The devfix fast path asks the same reader: an inconclusive listing (4) is "the next run", never "no blocked verdict"
+# (which marks the devfix stuck for good)
+grep -qF 'case "$rc" in 2|3|4) return 0 ;; esac' "$D" || fail "dev_devfix_to_dev does not wait out an inconclusive listing"
+echo 'devfix fast path waits out an inconclusive listing'

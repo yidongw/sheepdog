@@ -1458,7 +1458,7 @@ DEV_UNKNOWN_NOTICE_SEC=${DEV_UNKNOWN_NOTICE_SEC:-3600}  # a verdict unreadable t
 DEV_ESCALATE_AFTER_MIN=${DEV_ESCALATE_AFTER_MIN:-60}     # a fix-failed / orphan notice this old, still no repair → the strongest fixer
 dcv="" dev_lower="" dev_unrepaired="" dev_unrepaired_done="" dev_full_listing=0
 dev_commit_verdict() { # dev_commit_verdict <sha> → 0 and dcv="<kind> <run> <attempt> <review job completed epoch> <review job id>";
-  # 1 no verdict; 2 unknown (unreadable); 3 still deciding (no run of it completed, or an earlier one is unfinished). THE verdict — review_first_verdict "any", what the
+  # 4 inconclusive listing; 1 no verdict; 2 unknown (unreadable); 3 still deciding (no run of it completed, or an earlier one is unfinished). THE verdict — review_first_verdict "any", what the
   # coverage chain reads — which never changes once decided: kept in $DEV_VERDICTS (a blocked one with its findings,
   # <sha>.review-findings), so it costs no API call again. Which runs a sha has comes from the routing listing (the newest 100,
   # memoised) or, when dev_unrepaired_load read it, the complete one; "no verdict" is kept for 30 min against those runs'
@@ -1473,7 +1473,11 @@ dev_commit_verdict() { # dev_commit_verdict <sha> → 0 and dcv="<kind> <run> <a
   else
     sig=$(review_list 100 databaseId,displayTitle,status,conclusion,updatedAt ".[] | select(.displayTitle == \"review $s\" or .displayTitle == \"recheck $s\") | \"\(.databaseId):\(.status):\(.conclusion // \"-\"):\(.updatedAt // \"-\")\"" | sort)
   fi
-  [ -n "$sig" ] || return 1                                     # never reviewed itself (a commit inside a reviewed range)
+  # Only a successful complete listing can confirm absence; the routing window may omit older runs.
+  if [ -z "$sig" ]; then
+    [ "$dev_full_listing" = 1 ] && return 1
+    return 4
+  fi
   # no run of it completed yet: nothing can have decided (no API call). Otherwise the reader decides — a completed earlier
   # verdict stands whatever a later run is doing (re-check of 0fdd85b5a #4)
   grep -qE '^[0-9]+:completed:' <<<"$sig" || return 3
@@ -1518,6 +1522,7 @@ dev_unrepaired_load() { # once per run: dev_unrepaired = "<S> <run> <attempt> <c
     rc=0; dev_commit_verdict "$s" || rc=$?
     case "$rc" in
       2) dev_unknown_verdict "$s"; continue ;;
+      4) continue ;; # unavailable or incomplete listing: preserve the existing episode
       *) rm -f "$STATE/sent/$s.verdict-unknown-since" ;;   # readable again (or nothing to read): the unknown episode ends
     esac
     [ "$rc" = 0 ] || continue
@@ -1895,7 +1900,7 @@ dev_devfix_to_dev() { # dev_devfix_to_dev <devfix ref> <its head> <S> [1: not co
   local fref=$1 fh=$2 s=$3 seen=${4:-0} d m rc=0 why
   [ ! -e "$STATE/sent/$fh.devfix-stuck" ] || return 0
   dev_commit_verdict "$s" || rc=$?
-  case "$rc" in 2|3) return 0 ;; esac   # not decided yet: the next run
+  case "$rc" in 2|3|4) return 0 ;; esac   # not decided yet, or an inconclusive listing: the next run
   if [ "$rc" != 0 ] || [ "${dcv%% *}" != blocked ]; then
     log "devfix $fref ${fh:0:9}: cannot land on $MAIN (the commits below ${s:0:9} are not covered) and ${s:0:9} has no blocked verdict, so coverage needs no repair of it — not landed; it holds no fixer slot"
     touch "$STATE/sent/$fh.devfix-stuck"; return 0
